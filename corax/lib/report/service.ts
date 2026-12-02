@@ -1,0 +1,287 @@
+import { exportExcel } from './export/excel';
+import { calculateIsotherm } from './index';
+import type { ReportRequest } from './input';
+import { loadModel, modelIds, modelInfo } from './sicope/models';
+import { readReport } from './sources/pdf';
+import { loadAdsCatalog } from './sicope/resources';
+import { getRuntimeConfig } from '../config';
+import { planSupplement } from './supplement';
+import { exportSupplementPdf, tryPdfExport } from './export/pdf';
+import { readSamIsotherm, exportSamPoints } from './sources/sam';
+import { saveSamResults, summarizeSamResults } from './export/results';
+import { fitUptakeUnit } from './isotherm';
+
+export async function runReport(request: ReportRequest, abortSignal?: AbortSignal) {
+  switch (request.action) {
+    case 'list_ads':
+      return JSON.stringify(await loadAdsCatalog());
+    case 'inspect_model':
+      return JSON.stringify(modelInfo(await loadModel(request.modelId)));
+    case 'list_models': {
+      const entries = [];
+      for (const id of modelIds) {
+        abortSignal?.throwIfAborted();
+        entries.push(modelInfo(await loadModel(id)));
+      }
+      return JSON.stringify(entries);
+    }
+    case 'get_points': {
+      const { sample, points, branchSource, unverifiedUnitPages, sha256 } = await readReport(
+        request.source.path,
+        abortSignal,
+      );
+      const end = request.offset + request.limit;
+      return JSON.stringify({
+        sample,
+        reportSha256: sha256,
+        branchSource,
+        unverifiedUnitPages,
+        total: points.length,
+        nextOffset: end < points.length ? end : null,
+        points: points.slice(request.offset, end),
+      });
+    }
+    case 'analyze':
+      if (request.source.type === 'isotherm') {
+        const { data } = request.source;
+        return JSON.stringify({
+          gas: data.gas,
+          temperatureK: data.temperatureK,
+          results: await calculateIsotherm(data, request.calculations, abortSignal),
+        });
+      }
+      break;
+    case 'inspect':
+    case 'export':
+    case 'supplement':
+      break;
+    default:
+      return request satisfies never;
+  }
+  const input = {
+    ...request,
+    output: 'output' in request ? request.output : undefined,
+    calculations: 'calculations' in request ? request.calculations : undefined,
+  };
+  if (input.source.type === 'sam') {
+    const { path, uptakeUnit } = input.source;
+    const source = await readSamIsotherm(path, uptakeUnit);
+    const { branches, ...conditions } = source.isotherm;
+    const results = input.calculations
+      ? await calculateIsotherm(source.isotherm, input.calculations, abortSignal)
+      : [];
+    abortSignal?.throwIfAborted();
+    const dataDir = getRuntimeConfig().dataDir;
+    const comparison = results.length ? summarizeSamResults(source, results) : undefined;
+    const errors: Record<string, string> = {};
+    async function save(format: 'json' | 'csv', write: () => Promise<string>) {
+      abortSignal?.throwIfAborted();
+      try {
+        return await write();
+      } catch (error) {
+        abortSignal?.throwIfAborted();
+        errors[format] = error instanceof Error ? error.message : `${format} 导出失败`;
+      }
+    }
+    const resultsPath = comparison
+      ? await save(
+          'json',
+          async () => (await saveSamResults(dataDir, source, results, comparison)).path,
+        )
+      : undefined;
+    const csv = input.output?.formats.includes('csv')
+      ? await save('csv', () => exportSamPoints(dataDir, source))
+      : undefined;
+    const { pdf, exportError } = input.output?.formats.includes('pdf')
+      ? await tryPdfExport(
+          () =>
+            exportSupplementPdf(
+              dataDir,
+              {
+                sample: {
+                  name: source.sample,
+                  ...source.sampleMetadata,
+                  sam: path,
+                  gas: conditions.gas,
+                  temperatureK: conditions.temperatureK,
+                },
+                branches: source.measuredBranches,
+                sha256: source.sha256,
+                branchSource: 'SAM PointType',
+                summaryMetrics: [],
+                samUnit: conditions.uptakeUnit,
+              },
+              results,
+              abortSignal,
+              undefined,
+              input.output?.language,
+            ),
+          abortSignal,
+        )
+      : {};
+    const workbook = input.output?.formats.includes('xlsx')
+      ? await exportExcel(
+          dataDir,
+          {
+            kind: 'SAM',
+            sample: source.sample,
+            sha256: source.sha256,
+            unit: source.isotherm.uptakeUnit,
+            points: source.rows,
+          },
+          results,
+          abortSignal,
+        )
+      : undefined;
+    return JSON.stringify({
+      reportExcel: workbook?.reportExcel,
+      sample: source.sample,
+      samSha256: source.sha256,
+      ...conditions,
+      sourceUptakeUnit: conditions.uptakeUnit,
+      fitUptakeUnit,
+      pointCount: source.rows.length,
+      adsorptionCount: source.measuredBranches.adsorption.length,
+      desorptionCount: source.measuredBranches.desorption.length,
+      positivePressureCounts: {
+        adsorption: branches.adsorption.length,
+        desorption: branches.desorption.length,
+      },
+      zeroPressureRows:
+        source.rows.length - branches.adsorption.length - branches.desorption.length,
+      comparison,
+      resultsPath,
+      pointsCsv: csv,
+      reportPdf: pdf,
+      exportErrors: {
+        ...errors,
+        ...(exportError && { pdf: exportError }),
+        ...(workbook?.excelExportError && { xlsx: workbook.excelExportError }),
+      },
+      artifacts: [
+        ...(workbook?.reportExcel
+          ? [{ path: workbook.reportExcel, kind: 'file', label: '吸附报告.xlsx' }]
+          : []),
+        ...(pdf ? [{ path: pdf, kind: 'file', label: '等温线分析报告.pdf' }] : []),
+        ...(csv ? [{ path: csv, kind: 'file', label: '等温线原始明细.csv' }] : []),
+        ...(resultsPath
+          ? [{ path: resultsPath, kind: 'file', label: '模型对比与完整结果.json' }]
+          : []),
+      ],
+    });
+  }
+
+  if (input.source.type !== 'pdf') throw new Error('需要 PDF 源文件。');
+  const report = await readReport(input.source.path, abortSignal);
+  const {
+    sample,
+    summaryMetrics,
+    points,
+    branches,
+    branchSource,
+    rejectedRows,
+    sha256,
+    unverifiedUnitPages,
+  } = report;
+  const { expectedSamName, expectedPort, adsorptionPointCount } = input.source;
+  if (
+    expectedSamName &&
+    sample.sam?.split(/[\\/]/).at(-1)?.toLowerCase() !== expectedSamName.toLowerCase()
+  )
+    throw new Error('PDF 记录的 SAM 文件名与实验不符。');
+  if (expectedPort !== undefined && sample.port !== String(expectedPort))
+    throw new Error('PDF 记录的分析口与实验不符。');
+  if (input.action !== 'supplement' && unverifiedUnitPages.length && input.calculations) {
+    throw new Error(
+      `第 ${unverifiedUnitPages.join('、')} 页的等温线吸附量单位缺失或不受支持，不能复算。`,
+    );
+  }
+  if (adsorptionPointCount !== undefined) {
+    if (adsorptionPointCount > points.length) throw new Error('吸附点数超过等温线数据点总数。');
+    branches.adsorption = points.slice(0, adsorptionPointCount);
+    branches.desorption = points.slice(adsorptionPointCount);
+  }
+  const plan =
+    input.action === 'supplement'
+      ? await planSupplement(report, input.targets, input.calculations ?? {}, abortSignal)
+      : undefined;
+  const options = plan?.options ?? input.calculations ?? {};
+  const results =
+    options.bet || options.bjh || options.nldft
+      ? await calculateIsotherm(
+          { ...sample, branches, uptakeUnit: 'cm3(STP)/g' },
+          options,
+          abortSignal,
+        )
+      : [];
+  const branchLabel = adsorptionPointCount === undefined ? branchSource : 'user-confirmed';
+  let supplementPdf: string | undefined;
+  let exportError: string | undefined;
+  if (input.output?.formats.includes('pdf')) {
+    if (plan?.plan.length || results.some((result) => result.error === undefined)) {
+      try {
+        supplementPdf = await exportSupplementPdf(
+          getRuntimeConfig().dataDir,
+          { ...report, branchSource: branchLabel },
+          results,
+          abortSignal,
+          plan?.plan,
+          input.output.language,
+        );
+      } catch (error) {
+        abortSignal?.throwIfAborted();
+        exportError = error instanceof Error ? error.message : '生成补充 PDF 失败。';
+      }
+    } else exportError = '没有已完成的补算结果，未生成补充 PDF。';
+  }
+  const ads = new Set(branches.adsorption),
+    des = new Set(branches.desorption);
+  const workbook = input.output?.formats.includes('xlsx')
+    ? await exportExcel(
+        getRuntimeConfig().dataDir,
+        {
+          kind: 'PDF',
+          sample: sample.name,
+          sha256,
+          unit: fitUptakeUnit,
+          points: points.map((p) => ({
+            ...p,
+            branch: ads.has(p) ? 'adsorption' : des.has(p) ? 'desorption' : 'unknown',
+          })),
+          metrics: summaryMetrics,
+          notes: [
+            `提取精度受原报告印刷位数限制；分支依据：${branchLabel}；排除行数：${rejectedRows}`,
+          ],
+          supplementNotes: plan?.plan.map((p) => `${p.target}: ${p.status} ${p.reason ?? ''}`),
+        },
+        results,
+        abortSignal,
+      )
+    : undefined;
+  return JSON.stringify({
+    reportExcel: workbook?.reportExcel,
+    sample,
+    reportSha256: sha256,
+    summaryMetrics,
+    modelSections: report.modelSections,
+    pointCount: points.length,
+    rejectedRows,
+    unverifiedUnitPages,
+    branchSource: branchLabel,
+    adsorptionCount: branches.adsorption.length,
+    desorptionCount: branches.desorption.length,
+    results,
+    ...(plan && { supplementPlan: plan.plan }),
+    reportPdf: supplementPdf,
+    artifacts: [
+      ...(supplementPdf ? [{ path: supplementPdf, kind: 'file', label: '补充报告.pdf' }] : []),
+      ...(workbook?.reportExcel
+        ? [{ path: workbook.reportExcel, kind: 'file', label: '吸附报告.xlsx' }]
+        : []),
+    ],
+    exportErrors: {
+      ...(exportError && { pdf: exportError }),
+      ...(workbook?.excelExportError && { xlsx: workbook.excelExportError }),
+    },
+  });
+}

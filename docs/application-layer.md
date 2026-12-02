@@ -1,10 +1,10 @@
 # 应用接入层
 
-corax/lib 实现配置、Corax 宿主约定、Agent 通用 Wiki 装配及 Climber MCP 调用适配。本文未带前缀的 authored 路径相对独立应用包 corax/；仓库脚本通过 auto-agent 的 package exports 导入配置和 Wiki。Agent 循环属于 Corax，知识编译与页面发布属于 packages/llm-wiki；SAM 和设备规则属于 packages/climber-mcp，领域工作流属于 Skill，桌面传输归 Rust，UI 投影归 React。
+corax/lib 实现配置、Corax 宿主约定、Agent 通用 Wiki 装配及 Climber MCP 调用适配。本文未带前缀的 authored 路径相对独立应用包 corax/；仓库脚本通过 auto-agent 的 package exports 导入配置和 Wiki。Agent 循环属于 Corax，知识编译与页面发布属于 packages/llm-wiki；SAM/SMP 格式、产品 profile 和文件写入由 packages/sam-files 共享，Climber MCP 提供 sam_file 工具及设备控制。device-automation 通过 `report` 读取实测 SAM，批量拟合后可生成 PDF 和 Excel；完整模型分布及拟合曲线写入带源哈希的 JSON。桌面传输归 Rust，UI 投影归 React。
 
 Corax 将 `lib/` 作为 authored-module 目录编译，其中只放受支持的代码模块；架构说明保存在 docs，不把 README 混入编译目录。
 
-聊天中的结构化文件产物（如 `report_analysis` 的补充 PDF）及助手回复中的显式本地 Markdown 文件链接显示为文件按钮。用户可打开、在文件管理器中定位或复制路径。普通行内代码和代码块保持原样。Rust 的 `local_file_action` 仅接受本机绝对路径，按操作检查目标类型并调用系统文件打开能力。
+聊天中的结构化文件产物（如 `report` 返回的 PDF 和 Excel）及助手回复中的显式本地 Markdown 文件链接显示为文件按钮。用户可打开、在文件管理器中定位或复制路径。普通行内代码和代码块保持原样。Rust 的 `local_file_action` 仅接受本机绝对路径，按操作检查目标类型并调用系统文件打开能力。
 
 ```text
 lib/
@@ -20,7 +20,7 @@ lib/
 ├─ host/               Node 原生 Host Provider、进程生命周期、真实文件 I/O 与执行组件定义
 ├─ media/              聊天附件快照和媒体下载
 ├─ model/              模型客户端创建与服务错误解释
-├─ report-analysis/
+├─ report/
 │  ├─ index.ts        共享计算入口与输入契约
 │  ├─ calculate.ts    选择物性、校验模型参数并调用求解器
 │  ├─ g12/            .ADS、模型目录与 .mod 加载
@@ -48,7 +48,7 @@ lib/
 - lib/wiki 为统一 Wiki Tool 装配 knowledge/reference 集合；知识编译与只读检索保留各自数据边界。reference 适配器接收应用绑定的数据源，不在工具 schema 中暴露数据库路径、SQL 或领域专用字段；人工材料规则由 Skill references 阅读。
 - lib/climber 只启动随应用发布的固定 MCP CLI；不接受模型指定的解释器、脚本、环境或 shell 命令。SAM schema、完整产品配置、单位和文件写入由 MCP 包拥有。Corax 动态工具直接复用包导出的定义；Skill 只维护操作工作流和解释边界。
 - lib/automation 连接配置中的外部仪器控制软件批量 API。Corax 动态注册四种操作；创建沿用原生审批，在 `dataDir/automation/pending-creates.sqlite` 保存管码与待核对实验编号，收到明确回执或查到原实验才释放。仪器侧拥有实验与调度，接入参数见 [AI 自动化一期](automation-phase1/auto-agent-development.md)。
-- `tools/report_analysis.ts` 与 `lib/report-analysis/` 负责本机 SiCOPE PDF 解析、BET 和 G12 模型核离线反演。实验身份通过已知 SAM 文件名和分析口校验；计算不依赖设备连接。参数、单位和可比性见 [报告分析](report-analysis.md)。
+- `tools/report.ts` 注册报告工具；`lib/report/` 中的 `sources/` 读取源文件，`solvers/` 执行数值计算，`export/` 生成交付文件。参数、单位和可比性见 [报告分析](report.md)。
 - 聊天直接渲染原生 `read_file` 返回的图像结果和工具返回的结构化图片、视频附件。原生图片在工具结果落盘时保存按事件绑定的只读预览快照；历史回放不从原路径补读。远程图片和视频由用户按显示的来源点击加载，下载只跟随同源跳转。文件或远端媒体通过认证路由按会话、事件序号和附件槽位读取。图片支持大图缩放，视频使用原生播放控件。
 - channels/instruments 通过同一 MCP 客户端只读查询，提供给受限 Rust IPC；不调用设备写工具，也不绕过 MCP 直接访问厂家。缓存仅用于显示最后已知状态，失败标 stale，不推断物理状态。
 - channels/knowledge 为桌面“知识库”提供固定认证路由。状态检查只读比较原文/规则指纹与完整发布页；整理调用既有 ingest，分页预览复用固定 generation/path/hash 引用。单个进程内操作保存实际阶段、完成数量和取消信号，不创建另一个 Agent 循环、持久任务库或模型工具入口。

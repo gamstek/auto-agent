@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { generateSam, samProfiles } from '../src/sam/sam-generate.js';
-import { writeSam } from '../src/sam/sam-write.js';
+import { generateSam, samProfiles } from '@auto-agent/sam-files/profiles';
+import { writeSam } from '@auto-agent/sam-files/write';
 
 test('method discovery is product-specific: Climber has no micropore analysis', async () => {
   const catalog = await samProfiles({});

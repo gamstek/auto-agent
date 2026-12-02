@@ -1,4 +1,4 @@
-import { kernelResponse, type Kernel } from '../g12/kernel';
+import { kernelResponse, type Kernel } from '../sicope/kernel';
 import type { Point } from '../isotherm';
 import { setImmediate } from 'node:timers/promises';
 

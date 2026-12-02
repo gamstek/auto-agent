@@ -7,6 +7,7 @@ async function observe(
   input: MonitorExpectation,
   target: string | null,
   ctx: WorkflowStepToolContext,
+  deadline?: number,
 ) {
   'use step';
 
@@ -20,6 +21,8 @@ async function observe(
     .update(JSON.stringify([config.dataDir, config.climber.serviceURL]))
     .digest('hex');
   const observedAt = Date.now();
+  // A queued step can start later than the workflow's wake-up time.
+  if (deadline !== undefined && observedAt >= deadline) return null;
   if (!config.climber.enabled || (target !== null && identity !== target))
     return {
       target: identity,
@@ -56,6 +59,7 @@ export async function monitor(input: MonitorInput, ctx: WorkflowToolContext) {
   'use workflow';
 
   let observation = await observe(input, null, ctx);
+  if (!observation) throw new Error('缺少初始跟踪状态');
   const expected: MonitorExpectation = { ...input, deviceRunIds: [] };
   const deadline = observation.observedAt + input.timeoutHours * 3_600_000;
   let checks = 1;
@@ -75,20 +79,26 @@ export async function monitor(input: MonitorInput, ctx: WorkflowToolContext) {
         expected.deviceRunIds!.push({ experimentId: experiment.experimentId, deviceRunId: id });
     }
     const remaining = deadline - Date.now();
-    if (remaining <= 0)
-      return {
-        ...observation,
-        status: 'timeout',
-        reason: '跟踪达到时限；最后一次状态不是完成证据，仪器可能仍在运行。',
-        batchId: input.batchId,
-        experimentIds: input.experimentIds,
-        checks,
-      };
-    await sleep(Math.min(input.intervalSeconds * 1000, remaining));
+    if (remaining <= 0) break;
+    const delay = Math.min(input.intervalSeconds * 1000, remaining);
+    await sleep(delay);
+    if (delay === remaining || Date.now() >= deadline) break;
     lastKnown = observation;
-    observation = await observe(expected, observation.target, ctx);
+    const next = await observe(expected, observation.target, ctx, deadline);
+    if (!next) break;
     checks++;
+    if (next.observedAt >= deadline) break;
+    observation = next;
   }
+  if (observation.status === 'watching')
+    return {
+      ...observation,
+      status: 'timeout',
+      reason: '跟踪达到时限；最后一次状态不是完成证据，仪器可能仍在运行。',
+      batchId: input.batchId,
+      experimentIds: input.experimentIds,
+      checks,
+    };
   return {
     ...observation,
     batchId: input.batchId,

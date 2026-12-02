@@ -1,0 +1,150 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import type { calculateIsotherm } from '../calculate';
+import { fitUptakeUnit } from '../isotherm';
+
+type WorkbookSource = {
+  kind: 'SAM' | 'PDF';
+  sample?: string;
+  sha256: string;
+  unit: string;
+  points: { branch: string; pp0: number; uptake: number; page?: number }[];
+  metrics?: { label: string; value: number; unit: string; page: number }[];
+  notes?: string[];
+  supplementNotes?: string[];
+};
+export async function exportExcel(
+  dataDir: string,
+  source: WorkbookSource,
+  results: Awaited<ReturnType<typeof calculateIsotherm>>,
+  signal?: AbortSignal,
+) {
+  try {
+    signal?.throwIfAborted();
+    if (
+      !source.points.length &&
+      !source.metrics?.length &&
+      !results.length &&
+      !source.supplementNotes?.length
+    )
+      return {
+        excelExportError: '没有可导出的数据：未提取到等温线点、概要指标、计算结果或补算说明。',
+      };
+    const { Workbook }: typeof import('exceljs') = createRequire(import.meta.url)('exceljs');
+    const book = new Workbook();
+    const summary = book.addWorksheet('报告概要');
+    summary.addRows([
+      ['样品', source.sample ?? '未记录'],
+      ['数据来源', source.kind],
+      ['SHA-256', source.sha256],
+      ['点数', source.points.length],
+      ['点表单位', source.unit],
+      ['拟合吸附量与 RMSE 单位', fitUptakeUnit],
+      ...(source.notes ?? []).map((note) => ['说明', note]),
+      ...(source.supplementNotes ?? []).map((note) => ['补算说明', note]),
+    ]);
+    if (source.metrics?.length)
+      summary.addRows([
+        [],
+        ['原报告项目', '数值', '单位', '页码'],
+        ...source.metrics.map((m) => [m.label, m.value, m.unit, m.page]),
+      ]);
+    const points = book.addWorksheet(source.kind === 'SAM' ? '实测等温线' : 'PDF提取点');
+    points.addRow([
+      '序号',
+      '分支',
+      'P/P0',
+      `Q (${source.unit})`,
+      'P/P0 精度文本',
+      'Q 精度文本',
+      '来源页',
+    ]);
+    for (const [i, p] of source.points.entries())
+      points.addRow([i + 1, p.branch, p.pp0, p.uptake, String(p.pp0), String(p.uptake), p.page]);
+    if (results.length) {
+      const fits = book.addWorksheet('计算结果');
+      fits.addRow([
+        '方法',
+        '模型核',
+        '分支',
+        '状态',
+        '拟合点数',
+        `RMSE (${fitUptakeUnit})`,
+        'λ',
+        '比表面积 (m²/g)',
+        '总孔容 (cm³/g)',
+      ]);
+      const dist = results.some((r) => r.model === 'NLDFT' && !r.error)
+        ? book.addWorksheet('DFT孔径分布')
+        : undefined;
+      dist?.addRow([
+        '模型核',
+        '分支',
+        'λ',
+        '孔宽 (Å)',
+        '孔容 (cm³/g)',
+        '累计孔容 (cm³/g)',
+        '收敛状态／用途',
+      ]);
+      for (const r of results) {
+        if (r.error !== undefined) {
+          fits.addRow([r.model, 'modelId' in r ? r.modelId : null, r.branch, r.error]);
+          continue;
+        }
+        if (r.model === 'NLDFT') {
+          fits.addRow([
+            r.model,
+            r.kernel.modelId,
+            r.branch,
+            r.converged ? '已收敛' : '未收敛',
+            r.fitPointCount,
+            r.rmse,
+            r.lambda,
+            null,
+            r.totalPoreVolumeCm3G,
+          ]);
+          for (const bin of r.distribution)
+            dist?.addRow([
+              r.kernel.modelId,
+              r.branch,
+              r.lambda,
+              bin.widthAngstrom,
+              bin.poreVolumeCm3G,
+              bin.cumulativeCm3G,
+              r.converged ? '已收敛' : '未收敛：仅供诊断，不用于模型推荐',
+            ]);
+        } else
+          fits.addRow([
+            r.model,
+            null,
+            r.branch,
+            r.model === 'BET' ? r.status : '已计算',
+            r.fitPointCount,
+            null,
+            null,
+            r.model === 'BET' ? r.areaM2G : null,
+            r.model === 'BJH' ? r.totalPoreVolumeCm3G : null,
+          ]);
+      }
+    }
+    for (const sheet of book.worksheets) {
+      sheet.views = [{ state: 'frozen', ySplit: 1 }];
+      sheet.getRow(1).font = { bold: true };
+      sheet.columns.forEach((col, i) => {
+        col.width = sheet === summary && i === 1 ? 70 : 24;
+      });
+    }
+    const bytes = await book.xlsx.writeBuffer();
+    signal?.throwIfAborted();
+    const dir = join(dataDir, 'workspace', 'report');
+    await mkdir(dir, { recursive: true });
+    const path = join(dir, `adsorption-report-${randomUUID()}.xlsx`);
+    await writeFile(path, Buffer.from(bytes), { flag: 'wx' });
+    return { reportExcel: path };
+  } catch (error) {
+    signal?.throwIfAborted();
+    return { excelExportError: error instanceof Error ? error.message : 'Excel 导出失败。' };
+  }
+}

@@ -1,0 +1,80 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import type { readSamIsotherm } from '../sources/sam';
+import type { calculateIsotherm } from '../calculate';
+import { fittedPressureRange, fitUptakeUnit } from '../isotherm';
+
+export function summarizeSamResults(
+  source: Awaited<ReturnType<typeof readSamIsotherm>>,
+  results: Awaited<ReturnType<typeof calculateIsotherm>>,
+) {
+  const { branches } = source.isotherm;
+  return results.map((r) => {
+    if (r.error !== undefined)
+      return {
+        model: r.model,
+        modelId: 'modelId' in r ? r.modelId : undefined,
+        branch: r.branch,
+        error: r.error,
+      };
+    if (r.model === 'NLDFT')
+      return {
+        model: r.model,
+        modelId: r.kernel.modelId,
+        branch: r.branch,
+        sourcePointCount: branches[r.branch].length,
+        fitPointCount: r.fitPointCount,
+        pressureRange: fittedPressureRange(r.fit),
+        rmseUnit: fitUptakeUnit,
+        lambda: r.lambda,
+        rmse: r.rmse,
+        converged: r.converged,
+        totalPoreVolumeCm3G: r.totalPoreVolumeCm3G,
+        poreBands: r.poreBands,
+      };
+    return r.model === 'BET'
+      ? {
+          model: r.model,
+          branch: r.branch,
+          status: r.status,
+          fitPointCount: r.fitPointCount,
+          areaM2G: r.areaM2G,
+          rSquared: r.rSquared,
+        }
+      : {
+          model: r.model,
+          branch: r.branch,
+          fitPointCount: r.fitPointCount,
+          totalPoreVolumeCm3G: r.totalPoreVolumeCm3G,
+        };
+  });
+}
+
+export async function saveSamResults(
+  dataDir: string,
+  source: Awaited<ReturnType<typeof readSamIsotherm>>,
+  results: Awaited<ReturnType<typeof calculateIsotherm>>,
+  comparison = summarizeSamResults(source, results),
+) {
+  const { gas, temperatureK, uptakeUnit: sourceUptakeUnit } = source.isotherm;
+  const dir = join(dataDir, 'workspace', 'reports');
+  await mkdir(dir, { recursive: true });
+  const path = join(dir, `analysis-${randomUUID()}.json`);
+  await writeFile(
+    path,
+    JSON.stringify({
+      schemaVersion: 2,
+      samSha256: source.sha256,
+      sample: source.sample,
+      gas,
+      temperatureK,
+      sourceUptakeUnit,
+      fitUptakeUnit,
+      comparison,
+      results,
+    }),
+    { flag: 'wx' },
+  );
+  return { path, comparison };
+}

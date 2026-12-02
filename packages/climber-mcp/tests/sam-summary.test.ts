@@ -4,10 +4,10 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeSamFile } from '../src/sam/index';
-import { generateSam } from '../src/sam/sam-generate.js';
-import { writeSam } from '../src/sam/sam-write.js';
-import { inspectSam } from '../src/sam/sam.js';
-import { SUMMARY_REPORT_FLAGS } from '../src/sam/summary-report.js';
+import { generateSam } from '@auto-agent/sam-files/profiles';
+import { writeSam } from '@auto-agent/sam-files/write';
+import { inspectSam } from '@auto-agent/sam-files/reader';
+import { SUMMARY_REPORT_FLAGS } from '@auto-agent/sam-files/summary';
 
 const bet = {
   enabledFields: ['showSinglePointBET', 'showMultiPointBET'],

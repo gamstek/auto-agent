@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { modelIds } from './g12/models';
+import { modelIds } from './sicope/models';
 
 const pressure = z.number().min(0).max(1.1);
 const pressureRange = { minPP0: pressure.optional(), maxPP0: pressure.optional() };

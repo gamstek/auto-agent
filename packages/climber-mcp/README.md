@@ -4,7 +4,7 @@ pnpm workspace 中运行于 **Node.js 24+** 的标准 stdio MCP Server，SQLite 
 
 产品名称与研发别称对应为 **Climber＝G5、SiCOPE＝G12**，不是四款独立仪器。`sam_file` 是共享文件能力，现有 SAM 参数继续使用 `product=g5/g12`，各自的版本、枚举和配置保持独立，历史产品标识与原文件哈希保留。本包名称中的 Climber 指已实现的厂家控制适配；四项设备工具仅控制 Climber，不因支持 SiCOPE 文件就推定已接入 SiCOPE 控制接口。
 
-随包 `sam-profiles.json` 的来源文件名和路径已直接替换为匿名案例编号，保留材料类别、原文件 SHA-256 和完整科学配置。`profiles` 及新建回执中的来源路径是脱敏追溯标识，不是待打开的实际文件。用户本次明确提供的样品名称和输出路径仍按原值使用。
+共享依赖 `@auto-agent/sam-files` 的 `sam-profiles.json` 使用匿名案例编号，保留材料类别、原文件 SHA-256 和完整科学配置。`profiles` 及新建回执中的来源路径是脱敏追溯标识，不是待打开的实际文件。用户本次明确提供的样品名称和输出路径仍按原值使用。
 
 运行环境变量：
 

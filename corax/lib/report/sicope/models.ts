@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { parseKernel } from './kernel';
-import { readLocalFile } from '../read-file';
+import { readLocalFile } from '../sources/read-file';
 import { analysisProjectRoot, loadAdsCatalog, loadModelCatalog } from './resources';
 
 // G12 integration export at d9be1a5bdd08489d1d28b53833a6887fe5cc747e.

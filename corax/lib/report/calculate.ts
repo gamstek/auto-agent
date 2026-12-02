@@ -4,8 +4,8 @@ import {
   type CalculationOptions,
 } from './contracts';
 import { stpVolumePerMmol, type Branch, type Isotherm } from './isotherm';
-import { loadModel, modelInfo } from './g12/models';
-import { normalizeGas, selectAds } from './g12/resources';
+import { loadModel, modelInfo } from './sicope/models';
+import { normalizeGas, selectAds } from './sicope/resources';
 import { fitBet } from './solvers/bet';
 import { fitNldft } from './solvers/nldft';
 import { selectBetWindow } from './solvers/betsi';

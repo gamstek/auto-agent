@@ -1,8 +1,8 @@
 import { z } from 'zod';
-import type { CalculationOptions } from '../contracts';
-import { modelIds, loadModel, modelInfo } from '../g12/models';
-import { normalizeGas } from '../g12/resources';
-import type { readReport } from './pdf';
+import type { CalculationOptions } from './contracts';
+import { modelIds, loadModel, modelInfo } from './sicope/models';
+import { normalizeGas } from './sicope/resources';
+import type { readReport } from './sources/pdf';
 
 export const supplementTarget = z.enum(['bet', 'bjh_adsorption', 'bjh_desorption', 'nldft']);
 type Target = z.infer<typeof supplementTarget>;

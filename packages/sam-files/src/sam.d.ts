@@ -24,3 +24,7 @@ export function inspectSam(
   },
   command?: 'inspect' | 'compare',
 ): Promise<SamSummary>;
+export function readSamDocument(
+  path: string,
+): Promise<{ root: Record<string, unknown>; status: number | null; format: string; bytes: Buffer }>;
+export function samStatusFamily(status: unknown): 'g5' | 'g12' | null;

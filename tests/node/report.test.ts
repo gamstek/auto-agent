@@ -1,18 +1,394 @@
 import assert from 'node:assert/strict';
 import { join, resolve } from 'node:path';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
-import { calculateIsotherm, isothermSchema } from 'auto-agent/report-analysis';
-import { kernelResponse, parseKernel } from '../../corax/lib/report-analysis/g12/kernel';
+import { calculateIsotherm, isothermSchema } from 'auto-agent/report';
+import { kernelResponse, parseKernel } from '../../corax/lib/report/sicope/kernel';
 import { loadModel, modelIds } from 'auto-agent/nldft-models';
-import { fitNldft } from '../../corax/lib/report-analysis/solvers/nldft';
-import { parseReportPages, readReport } from '../../corax/lib/report-analysis/report/pdf';
-import { planSupplement } from '../../corax/lib/report-analysis/report/supplement';
-import { exportSupplementPdf } from '../../corax/lib/report-analysis/report/export-pdf';
-import { fitBjh } from '../../corax/lib/report-analysis/solvers/bjh';
+import { fitNldft } from '../../corax/lib/report/solvers/nldft';
+import { parseReportPages, readReport } from '../../corax/lib/report/sources/pdf';
+import { planSupplement } from '../../corax/lib/report/supplement';
+import { exportSupplementPdf } from '../../corax/lib/report/export/pdf';
+import { fitBjh } from '../../corax/lib/report/solvers/bjh';
+import { readSamIsotherm, exportSamPoints } from '../../corax/lib/report/sources/sam';
+import { saveSamResults } from '../../corax/lib/report/export/results';
+import { exportExcel } from '../../corax/lib/report/export/excel';
+import reportTool from '../../corax/tools/report';
+import { reportInput } from '../../corax/lib/report/input';
+
+test('report contract rejects incompatible requests before file IO', () => {
+  const source = { type: 'pdf', path: 'fixture.pdf' };
+  for (const invalid of [
+    { action: 'export', source, output: { formats: ['csv'] } },
+    { action: 'export', source, output: { formats: ['pdf'] } },
+    { action: 'analyze', source },
+    { action: 'inspect', source, output: { formats: ['xlsx'] } },
+    { action: 'export', source },
+    { action: 'analyze', source, calculations: {} },
+    {
+      action: 'supplement',
+      source: { type: 'sam', path: 'a.sam', uptakeUnit: 'mmol/g' },
+      targets: ['bet'],
+    },
+    { action: 'analyze_sam', samPath: 'a.sam' },
+    {
+      action: 'supplement',
+      source,
+      targets: ['bet'],
+      calculations: { nldft: [{ modelId: 'model001' }] },
+    },
+    {
+      action: 'supplement',
+      source,
+      targets: ['bjh_adsorption'],
+      calculations: { bjh: [{ branch: 'desorption' }] },
+    },
+  ])
+    assert.equal(reportInput.safeParse(invalid).success, false);
+  assert.ok(
+    reportInput.safeParse({
+      action: 'supplement',
+      source,
+      targets: ['bet'],
+      calculations: { adsId: 'N2' },
+      output: { formats: ['pdf', 'xlsx'] },
+    }).success,
+  );
+});
+
+test('offline SAM model comparison persists full distributions and generates a source-based PDF', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sam-batch-'));
+  try {
+    const file = join(dir, 'sample.sam');
+    const data = Array.from({ length: 24 }, (_, i) => ({
+      PointType: 1,
+      PP0: (24 - i) / 25,
+      Q: 30 * Math.log1p(i + 1),
+    }));
+    await writeFile(
+      file,
+      JSON.stringify({
+        'sample name': 'fixture',
+        analysisStatus: 0x2040,
+        'analysis conditions': {
+          'adsorptive properties': { mnemonic: 'N2' },
+          'p0 and temperature options': { temperature: -195.85 },
+        },
+        'analysis data': data,
+      }),
+    );
+    const source = await readSamIsotherm(file, 'mmol/g');
+    const results = await calculateIsotherm(
+      source.isotherm,
+      {
+        nldft: [
+          { modelId: 'model001', branch: 'desorption', lambda: 0.02 },
+          { modelId: 'model003', branch: 'desorption', lambda: 0.02 },
+        ],
+      },
+      undefined,
+      resolve('corax'),
+    );
+    const saved = await saveSamResults(dir, source, results);
+    const full = JSON.parse(await readFile(saved.path, 'utf8'));
+    assert.equal(full.samSha256, source.sha256);
+    assert.equal(full.sourceUptakeUnit, 'mmol/g');
+    assert.equal(full.fitUptakeUnit, 'cm3(STP)/g');
+    for (const r of full.results) {
+      const pressures = r.fit.map((p: { pp0: number }) => p.pp0);
+      const summary = full.comparison.find(
+        (x: { modelId: string }) => x.modelId === r.kernel.modelId,
+      );
+      assert.deepEqual(summary.pressureRange, [Math.min(...pressures), Math.max(...pressures)]);
+      assert.equal(summary.rmseUnit, full.fitUptakeUnit);
+      for (const p of r.fit) assert.equal(p.uptake, data.find((d) => d.PP0 === p.pp0)!.Q * 22.414);
+    }
+    assert.deepEqual(
+      full.comparison.map((r: { modelId: string }) => r.modelId),
+      ['model001', 'model003'],
+    );
+    assert.ok(full.results.every((r: { distribution: unknown[] }) => r.distribution.length > 0));
+    const marked = await exportExcel(
+      dir,
+      { kind: 'SAM', sha256: source.sha256, unit: 'mmol/g', points: source.rows },
+      results.map((r, i) =>
+        r.model === 'NLDFT' && r.error === undefined ? { ...r, converged: i === 0 } : r,
+      ),
+    );
+    const Excel = createRequire(resolve('corax/package.json'))('exceljs');
+    const checked = new Excel.Workbook();
+    await checked.xlsx.readFile(marked.reportExcel);
+    const bins = checked.getWorksheet('DFT孔径分布').getSheetValues().slice(2);
+    assert.equal(
+      bins.length,
+      full.results.reduce(
+        (n: number, r: { distribution: unknown[] }) => n + r.distribution.length,
+        0,
+      ),
+    );
+    for (const row of bins)
+      assert.equal(row[7], row[1] === 'model001' ? '已收敛' : '未收敛：仅供诊断，不用于模型推荐');
+    const pdf = await exportSupplementPdf(
+      dir,
+      {
+        sample: { name: source.sample, gas: 'N2' },
+        branches: source.isotherm.branches,
+        branchSource: 'SAM PointType',
+        sha256: source.sha256,
+        summaryMetrics: [],
+        samUnit: source.isotherm.uptakeUnit,
+      },
+      results,
+      undefined,
+      undefined,
+      process.platform === 'linux' ? 'en' : 'zh-CN',
+    );
+    assert.equal((await readFile(pdf)).subarray(0, 5).toString(), '%PDF-');
+    // Make only the PDF destination unwritable. Exercise the real tool response
+    // so an error cannot hide the model comparison or the original-unit CSV.
+    const isolated = await mkdtemp(join(tmpdir(), 'sam-export-failure-'));
+    const oldConfig = process.env.AUTO_AGENT_CONFIG,
+      oldRoot = process.env.AUTO_AGENT_PROJECT_ROOT;
+    try {
+      const config = join(isolated, 'config.json');
+      await writeFile(config, JSON.stringify({ dataDir: isolated }));
+      process.env.AUTO_AGENT_CONFIG = config;
+      process.env.AUTO_AGENT_PROJECT_ROOT = resolve('corax');
+      await mkdir(join(isolated, 'workspace'));
+      await writeFile(join(isolated, 'workspace', 'report'), 'block report exports');
+      const output = JSON.parse(
+        String(
+          await reportTool.execute!(
+            {
+              action: 'export',
+              source: { type: 'sam', path: file, uptakeUnit: 'mmol/g' },
+              calculations: {
+                nldft: [{ modelId: 'model001', branch: 'desorption', lambda: 0.02 }],
+              },
+              output: { formats: ['pdf', 'csv'], language: 'en' },
+            },
+            {} as never,
+          ),
+        ),
+      );
+      assert.ok(output.exportErrors.pdf);
+      assert.equal(output.reportPdf, undefined);
+      assert.equal(output.comparison[0].modelId, 'model001');
+      assert.equal(
+        JSON.parse(await readFile(output.resultsPath, 'utf8')).fitUptakeUnit,
+        'cm3(STP)/g',
+      );
+      const csv = await readFile(output.pointsCsv, 'utf8');
+      assert.ok(csv.includes('Q (mmol/g)'));
+      assert.ok(csv.includes(`,${data[0].PP0},${data[0].Q}\r\n`));
+      assert.deepEqual(
+        output.artifacts.map((a: { path: string }) => a.path),
+        [output.pointsCsv, output.resultsPath],
+      );
+      await rm(join(isolated, 'workspace', 'report'));
+      const auxiliaryDir = join(isolated, 'workspace', 'reports');
+      await rm(auxiliaryDir, { recursive: true });
+      await writeFile(auxiliaryDir, 'block JSON and CSV');
+      const partial = JSON.parse(
+        String(
+          await reportTool.execute!(
+            {
+              action: 'export',
+              source: { type: 'sam', path: file, uptakeUnit: 'mmol/g' },
+              calculations: {
+                nldft: [{ modelId: 'model001', branch: 'desorption', lambda: 0.02 }],
+              },
+              output: { formats: ['csv', 'pdf', 'xlsx'], language: 'en' },
+            },
+            {} as never,
+          ),
+        ),
+      );
+      assert.deepEqual(Object.keys(partial.exportErrors).sort(), ['csv', 'json']);
+      assert.equal(partial.comparison[0].modelId, 'model001');
+      assert.deepEqual(
+        partial.artifacts.map((a: { path: string }) => a.path).sort(),
+        [partial.reportPdf, partial.reportExcel].sort(),
+      );
+      assert.equal((await readFile(partial.reportPdf)).subarray(0, 5).toString(), '%PDF-');
+      assert.equal((await readFile(partial.reportExcel)).subarray(0, 2).toString(), 'PK');
+      await rm(auxiliaryDir);
+      const sample = JSON.parse(await readFile(file, 'utf8'));
+      Object.assign(sample, {
+        mass: { 'sample mass': 0.1383 },
+        port: 2,
+        completed: '2026/11/26 14:54:02',
+      });
+      sample['analysis data'].unshift({ PointType: 0, PP0: 0, Q: 0 });
+      sample['analysis data'][1].PP0 = 7.249144526054463e-7;
+      await writeFile(file, JSON.stringify(sample));
+      const receipt = JSON.parse(
+        String(
+          await reportTool.execute!(
+            {
+              action: 'export',
+              source: { type: 'sam', path: file, uptakeUnit: 'mmol/g' },
+              output: { formats: ['pdf', 'xlsx', 'csv'], language: 'en' },
+            },
+            {} as never,
+          ),
+        ),
+      );
+      assert.equal(receipt.adsorptionCount, 1);
+      const excel = createRequire(resolve('corax/package.json'))('exceljs');
+      const wb = new excel.Workbook();
+      await wb.xlsx.readFile(receipt.reportExcel);
+      const sheet = wb.getWorksheet('实测等温线');
+      assert.equal(sheet.rowCount, 26);
+      assert.equal(sheet.getCell('E3').value, '7.249144526054463e-7');
+      assert.equal(typeof sheet.getCell('C3').value, 'number');
+      assert.ok(receipt.artifacts.some((a: { path: string }) => a.path === receipt.reportExcel));
+      const fromPdf = JSON.parse(
+        String(
+          await reportTool.execute!(
+            {
+              action: 'export',
+              source: { type: 'pdf', path: receipt.reportPdf },
+              output: { formats: ['xlsx'] },
+            },
+            {} as never,
+          ),
+        ),
+      );
+      assert.match(fromPdf.exportErrors.xlsx, /没有可导出的数据/);
+      assert.equal(fromPdf.reportExcel, undefined);
+      assert.deepEqual(fromPdf.artifacts, []);
+      assert.equal(receipt.positivePressureCounts.adsorption, 0);
+      assert.match(await readFile(receipt.pointsCsv, 'utf8'), /1,adsorption,0,0/);
+      const module = createRequire(resolve('corax/package.json')).resolve(
+        'pdfjs-dist/legacy/build/pdf.mjs',
+      );
+      const { getDocument } = await import(pathToFileURL(module).href);
+      const task = getDocument({ data: new Uint8Array(await readFile(receipt.reportPdf)) });
+      try {
+        const content = await (await (await task.promise).getPage(1)).getTextContent();
+        const text = content.items
+          .map((item: { str?: string }) => item.str)
+          .join(' ')
+          .replace(/\s+/g, ' ');
+        for (const expected of [
+          'Adsorption points 1',
+          'Desorption points 24',
+          '0.1383 g',
+          'Port (SAM value) 2',
+          '2026/11/26 14:54:02',
+        ])
+          assert.ok(text.includes(expected), text);
+      } finally {
+        await task.destroy();
+      }
+    } finally {
+      if (oldConfig === undefined) delete process.env.AUTO_AGENT_CONFIG;
+      else process.env.AUTO_AGENT_CONFIG = oldConfig;
+      if (oldRoot === undefined) delete process.env.AUTO_AGENT_PROJECT_ROOT;
+      else process.env.AUTO_AGENT_PROJECT_ROOT = oldRoot;
+      await rm(isolated, { recursive: true, force: true });
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('PDF table measurements and source pages survive Excel export', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'report-xlsx-'));
+  try {
+    const report = parseReportPages([
+      { page: 1, lines: ['SiCOPE'] },
+      {
+        page: 3,
+        lines: [
+          '等温线表格报告',
+          '吸附量 (cm³/g STP)',
+          '0.05 38 11.251 00:10 760',
+          '0.2 152 30.003 00:20 760',
+        ],
+      },
+    ]);
+    const output = await exportExcel(
+      dir,
+      {
+        kind: 'PDF',
+        sha256: 'fixture',
+        unit: 'cm3(STP)/g',
+        points: report.points.map((p) => ({ ...p, branch: 'unknown' })),
+      },
+      [],
+    );
+    assert.ok(output.reportExcel, output.excelExportError);
+    const book = new (createRequire(resolve('corax/package.json'))('exceljs').Workbook)();
+    await book.xlsx.readFile(output.reportExcel);
+    const sheet = book.getWorksheet('PDF提取点');
+    assert.equal(sheet.rowCount, 3);
+    assert.deepEqual(sheet.getRow(2).values.slice(3), [0.05, 11.251, '0.05', '11.251', 3]);
+    assert.deepEqual(sheet.getRow(3).values.slice(3), [0.2, 30.003, '0.2', '30.003', 3]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Qt SAM calculation inputs and raw CSV preserve distinct low pressures and measured uptake', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sam-precision-'));
+  try {
+    const path = join(dir, 'fixture.SAM');
+    const points = [
+      { PointType: 0, PP0: 0, Q: 0 },
+      { PointType: 0, PP0: 7.249144526054463e-7, Q: 10.570592128661195 },
+      { PointType: 0, PP0: 1.1496321531366669e-6, Q: 21.140402806833997 },
+      { PointType: 1, PP0: 0.9991234567891234, Q: 39.91234567891234 },
+    ];
+    const payload = Buffer.from(
+      JSON.stringify({
+        'analysis conditions': {
+          'adsorptive properties': { mnemonic: 'N2' },
+          'p0 and temperature options': { temperature: -195.85 },
+        },
+        'analysis data': points,
+      }),
+      'utf16le',
+    ).swap16();
+    const header = Buffer.alloc(8);
+    header.writeUInt32BE(payload.length, 4);
+    for (const [status, reason] of [
+      [0x1040, /Climber/],
+      [0, /无法确认/],
+    ] as const) {
+      header.writeInt32BE(status);
+      await writeFile(path, Buffer.concat([header, payload]));
+      await assert.rejects(readSamIsotherm(path, 'cm3(STP)/g'), reason);
+    }
+    header.writeInt32BE(0x2040);
+    await writeFile(path, Buffer.concat([header, payload]));
+    const source = await readSamIsotherm(path, 'cm3(STP)/g');
+    assert.deepEqual(
+      isothermSchema.parse(source.isotherm).branches.adsorption,
+      points.slice(1, 3).map((p) => ({ pp0: p.PP0, uptake: p.Q })),
+    );
+    const csv = await readFile(await exportSamPoints(dir, source), 'utf8');
+    assert.deepEqual(
+      csv
+        .trim()
+        .split('\r\n')
+        .slice(1)
+        .map((line) => line.split(',')),
+      points.map((p, i) => [
+        String(i + 1),
+        p.PointType === 0 ? 'adsorption' : 'desorption',
+        String(p.PP0),
+        String(p.Q),
+      ]),
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 const synthetic = () =>
   parseKernel(

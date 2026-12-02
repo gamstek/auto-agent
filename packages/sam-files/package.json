@@ -1,0 +1,15 @@
+{
+  "name": "@auto-agent/sam-files",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "files": [
+    "src"
+  ],
+  "exports": {
+    "./reader": "./src/sam.js",
+    "./write": "./src/sam-write.js",
+    "./profiles": "./src/sam-generate.js",
+    "./summary": "./src/summary-report.js"
+  }
+}

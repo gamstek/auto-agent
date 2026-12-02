@@ -4,20 +4,38 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { calculateIsotherm } from '../calculate';
-import type { readReport } from './pdf';
-import type { SupplementEntry } from './supplement';
+import type { readReport } from '../sources/pdf';
+import type { SupplementEntry } from '../supplement';
 import { reportDiagnostic } from './diagnostic-language';
+import { fittedPressureRange, fitUptakeUnit } from '../isotherm';
 
 type Report = Awaited<ReturnType<typeof readReport>>;
+type ReportInput = Pick<Report, 'summaryMetrics' | 'branchSource' | 'sha256'> & {
+  sample: Partial<Report['sample']>;
+  branches: Record<'adsorption' | 'desorption', readonly { pp0: number; uptake: number }[]>;
+  samUnit?: string;
+};
 type Results = Awaited<ReturnType<typeof calculateIsotherm>>;
 export type ReportLanguage = 'zh-CN' | 'en';
+
+export async function tryPdfExport(
+  render: () => Promise<string>,
+  signal?: AbortSignal,
+): Promise<{ pdf?: string; exportError?: string }> {
+  try {
+    return { pdf: await render() };
+  } catch (error) {
+    signal?.throwIfAborted();
+    return { exportError: error instanceof Error ? error.message : 'PDF 导出失败。' };
+  }
+}
 
 const fmt = (n: number | null | undefined) =>
   n == null || !Number.isFinite(n) ? '-' : Number(n.toPrecision(7)).toString();
 
 export async function exportSupplementPdf(
   dataDir: string,
-  report: Report,
+  report: ReportInput,
   results: Results,
   signal?: AbortSignal,
   plan?: readonly SupplementEntry[],
@@ -26,6 +44,9 @@ export async function exportSupplementPdf(
   signal?.throwIfAborted();
   const t = (zh: string, en: string) => (language === 'zh-CN' ? zh : en);
   const diagnostic = (message: string) => reportDiagnostic(message, language);
+  const heading = report.samUnit
+    ? t('SiCOPE 等温线分析报告', 'SiCOPE Isotherm Analysis Report')
+    : t('SiCOPE 补充分析报告', 'SiCOPE Supplementary Analysis Report');
   const PDFDocument: typeof import('pdfkit') = createRequire(import.meta.url)('pdfkit');
   const doc = new PDFDocument({
     size: 'A4',
@@ -33,7 +54,7 @@ export async function exportSupplementPdf(
     bufferPages: true,
     lang: language,
     info: {
-      Title: `${t('SiCOPE 补充分析报告', 'SiCOPE Supplementary Analysis Report')} - ${report.sample.name ?? t('样品', 'Sample')}`,
+      Title: `${heading} - ${report.sample.name ?? t('样品', 'Sample')}`,
     },
   });
   const buffers: Buffer[] = [];
@@ -44,6 +65,13 @@ export async function exportSupplementPdf(
   });
   // PDFKit needs a CJK font to embed Chinese sample names and diagnostics.
   const fonts = [
+    ...(process.platform === 'darwin'
+      ? [
+          { path: '/System/Library/Fonts/PingFang.ttc', face: 'PingFangSC-Regular' },
+          { path: '/System/Library/Fonts/Supplemental/Songti.ttc', face: 'STSongti-SC-Regular' },
+          { path: '/Library/Fonts/Arial Unicode.ttf', face: undefined },
+        ]
+      : []),
     { path: join(process.env.WINDIR ?? 'C:/Windows', 'Fonts/msyh.ttc'), face: 'MicrosoftYaHei' },
     {
       path: '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
@@ -54,7 +82,8 @@ export async function exportSupplementPdf(
   for (const { path, face } of fonts) {
     if (!existsSync(path)) continue;
     try {
-      doc.font(path, face);
+      if (face) doc.font(path, face);
+      else doc.font(path);
       unicode = true;
       break;
     } catch {
@@ -216,7 +245,7 @@ export async function exportSupplementPdf(
     doc.y = y + h + 57;
   };
   try {
-    title(t('SiCOPE 补充分析报告', 'SiCOPE Supplementary Analysis Report'));
+    title(heading);
     table(
       [
         t('样品信息', 'Sample information'),
@@ -225,7 +254,12 @@ export async function exportSupplementPdf(
         t('记录', 'Value'),
       ],
       [
-        [t('样品名称', 'Sample'), report.sample.name, t('分析口', 'Port'), report.sample.port],
+        [
+          t('样品名称', 'Sample'),
+          report.sample.name,
+          report.samUnit ? t('分析口（SAM 原值）', 'Port (SAM value)') : t('分析口', 'Port'),
+          report.sample.port,
+        ],
         [
           t('样品质量', 'Mass'),
           `${fmt(report.sample.massG)} g`,
@@ -247,7 +281,17 @@ export async function exportSupplementPdf(
       ],
       [0.18, 0.34, 0.2, 0.28],
     );
-    title(t('原报告概要', 'Original report summary'));
+    if (report.samUnit) {
+      title(t('实测等温线', 'Measured isotherm'));
+      chart(
+        (['adsorption', 'desorption'] as const).map((branch) => ({
+          name: branch === 'adsorption' ? t('吸附', 'Adsorption') : t('脱附', 'Desorption'),
+          points: report.branches[branch].map((p) => [p.pp0, p.uptake]),
+        })),
+        'P/P0',
+        `Q (${report.samUnit})`,
+      );
+    } else title(t('原报告概要', 'Original report summary'));
     if (report.summaryMetrics.length) {
       table(
         [t('分析项目', 'Metric'), t('数值', 'Value'), t('单位', 'Unit'), t('页码', 'Page')],
@@ -255,7 +299,8 @@ export async function exportSupplementPdf(
         [0.62, 0.17, 0.13, 0.08],
         [1, 3],
       );
-    } else line(t('未提取到原报告摘要指标。', 'No original summary metrics were extracted.'));
+    } else if (!report.samUnit)
+      line(t('未提取到原报告摘要指标。', 'No original summary metrics were extracted.'));
     if (plan?.length) {
       title(t('补算项目与处理状态', 'Requested items and outcomes'));
       const labels = {
@@ -332,7 +377,7 @@ export async function exportSupplementPdf(
           result.model === 'NLDFT' && !result.converged
             ? t('仅供诊断', 'Diagnostic only')
             : t('完成', 'Calculated'),
-          `${t('累计孔容', 'Pore volume')} ${fmt(result.totalPoreVolumeCm3G)} cm³/g${result.model === 'NLDFT' ? ` · RMSE ${fmt(result.rmse)}` : ` · ${t('累计面积', 'Area')} ${fmt(result.totalAreaM2G)} m²/g`}`,
+          `${t('累计孔容', 'Pore volume')} ${fmt(result.totalPoreVolumeCm3G)} cm³/g${result.model === 'NLDFT' ? ` · RMSE ${fmt(result.rmse)} ${fitUptakeUnit}` : ` · ${t('累计面积', 'Area')} ${fmt(result.totalAreaM2G)} m²/g`}`,
         ]);
     }
     if (summaryRows.length)
@@ -409,10 +454,7 @@ export async function exportSupplementPdf(
       } else {
         params.push(
           [t('模型核 / 算法', 'Kernel / method'), `${result.kernel.modelId} / ${result.method}`],
-          [
-            t('相对压力范围', 'Pressure range'),
-            pressureRange(result.options.minPP0, result.options.maxPP0),
-          ],
+          [t('相对压力范围', 'Pressure range'), pressureRange(...fittedPressureRange(result.fit))],
           [t('正则化参数 λ', 'Regularization λ'), result.lambda],
           [t('是否收敛', 'Converged'), result.converged ? t('是', 'Yes') : t('否', 'No')],
         );
@@ -446,7 +488,7 @@ export async function exportSupplementPdf(
         );
         table(
           [t('相对压力 p/p0', 'p/p0'), t('吸附量 cm³(STP)/g', 'Uptake cm³(STP)/g')],
-          points.map((p) => [p.pp0, p.uptake]),
+          points.map((p) => [String(p.pp0), String(p.uptake)]),
         );
       } else if ('kernel' in result && result.kernel && result.fit && result.distribution) {
         chart(
@@ -496,8 +538,13 @@ export async function exportSupplementPdf(
         );
         title(t('等温线拟合明细', 'Isotherm fit details'));
         table(
-          ['p/p0', t('实测值', 'Measured'), t('拟合值', 'Fitted'), t('残差', 'Residual')],
-          result.fit.map((p) => [p.pp0, p.uptake, p.fitted, p.residual]),
+          [
+            'p/p0',
+            ...[t('实测值', 'Measured'), t('拟合值', 'Fitted'), t('残差', 'Residual')].map(
+              (label) => `${label} (${fitUptakeUnit})`,
+            ),
+          ],
+          result.fit.map((p) => [String(p.pp0), String(p.uptake), p.fitted, p.residual]),
         );
       } else if (result.model === 'BJH' && 'distribution' in result && result.distribution) {
         const bins = result.distribution;
@@ -521,7 +568,7 @@ export async function exportSupplementPdf(
     doc.addPage();
     title(t('计算记录', 'Calculation Trace'));
     if (report.sample.sam) line(`${t('原报告 SAM', 'Source SAM')}: ${report.sample.sam}`);
-    line(`${t('原报告 PDF', 'Source PDF')} SHA-256: ${report.sha256}`);
+    line(`${report.samUnit ? 'SAM' : t('原报告 PDF', 'Source PDF')} SHA-256: ${report.sha256}`);
     line(`${t('分支判定依据', 'Branch source')}: ${report.branchSource}`);
     for (const result of results) {
       if (result.error !== undefined) continue;
@@ -536,7 +583,7 @@ export async function exportSupplementPdf(
       doc.switchToPage(i);
       doc.strokeColor('#aab5bd').lineWidth(0.5).moveTo(left, 50).lineTo(right, 50).stroke();
       doc.fontSize(9).fillColor('#53606a');
-      fixed(t('SiCOPE 补充分析', 'SiCOPE Supplementary Analysis'), left, 34);
+      fixed(heading, left, 34);
       doc
         .strokeColor('#d7dfe5')
         .moveTo(left, bottom() + 9)
@@ -552,7 +599,7 @@ export async function exportSupplementPdf(
   }
   const bytes = await done;
   signal?.throwIfAborted();
-  const output = join(dataDir, 'workspace', 'report-analysis');
+  const output = join(dataDir, 'workspace', 'report');
   await mkdir(output, { recursive: true });
   const path = join(output, `sicope-supplement-${randomUUID()}.pdf`);
   await writeFile(path, bytes, { flag: 'wx' });

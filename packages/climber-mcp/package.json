@@ -24,6 +24,7 @@
     "build": "node --import tsx scripts/build.ts"
   },
   "dependencies": {
+    "@auto-agent/sam-files": "workspace:*",
     "@modelcontextprotocol/sdk": "catalog:",
     "tsx": "^4.23.15",
     "zod": "catalog:"

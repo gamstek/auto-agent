@@ -10,3 +10,9 @@ export type Isotherm = {
 };
 
 export const stpVolumePerMmol = 22.414;
+export const fitUptakeUnit = 'cm3(STP)/g' as const;
+
+export function fittedPressureRange(points: readonly { pp0: number }[]): [number, number] {
+  const pressures = points.map((p) => p.pp0);
+  return [Math.min(...pressures), Math.max(...pressures)];
+}

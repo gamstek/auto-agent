@@ -1,8 +1,8 @@
 import { isAbsolute, parse } from 'node:path';
 import { samFileInput, samWrites, type SamFileInput } from './contracts';
-import { inspectSam } from './sam.js';
-import { samProfiles } from './sam-generate.js';
-import { writeSam } from './sam-write.js';
+import { inspectSam } from '@auto-agent/sam-files/reader';
+import { samProfiles } from '@auto-agent/sam-files/profiles';
+import { writeSam } from '@auto-agent/sam-files/write';
 
 export async function executeSamFile(raw: SamFileInput, signal?: AbortSignal) {
   const request = samFileInput.parse(raw);

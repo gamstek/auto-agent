@@ -246,7 +246,10 @@ for (const mode of [
         },
       },
       { name: 'wiki', arguments: { action: 'catalog', collection: 'knowledge' } },
-      { name: 'report_analysis', arguments: { action: 'analyze', reportPath } },
+      {
+        name: 'report',
+        arguments: { action: 'inspect', source: { type: 'pdf', path: reportPath } },
+      },
       { name: 'read_file', arguments: { filePath: imagePath } },
       { name: 'sam_file', arguments: { operation: 'profiles', input: { product: 'g5' } } },
       { name: 'climber_get_health', arguments: {} },
@@ -510,17 +513,19 @@ for (const mode of [
         '@ai-sdk/openai-compatible',
         '@auto-agent/llm-wiki',
         '@auto-agent/climber-mcp',
+        '@auto-agent/sam-files',
         '@auto-agent/desktop-protocol',
         '@modelcontextprotocol/sdk',
         'tsx',
         'shelljs',
         'pdfjs-dist',
+        'exceljs',
         'saxes',
         'image-size',
       ]) {
         const target = join(project, 'node_modules', name);
         await mkdir(dirname(target), { recursive: true });
-        const dependencyRoot = ['pdfjs-dist', 'image-size', 'saxes'].includes(name)
+        const dependencyRoot = ['pdfjs-dist', 'exceljs', 'image-size', 'saxes'].includes(name)
           ? join(root, 'corax')
           : root;
         await symlink(
@@ -988,6 +993,7 @@ for (const mode of [
       expect(task.state).toBe('RUNNING');
       expect(writes).toHaveLength(2);
       task = { ...task, batchId: 'MONITOR-TIMEOUT' };
+      const readsBeforeTimeout = monitorReads;
       nextCall = calls.length;
       calls.push({
         name: 'climber_monitor',
@@ -1012,7 +1018,12 @@ for (const mode of [
       const timed = timedSnapshot.events.find((event) => event.type === 'task.settled');
       expect(timed?.type).toBe('task.settled');
       if (timed?.type === 'task.settled')
-        expect(timed.data.output).toMatchObject({ status: 'timeout', batchId: 'MONITOR-TIMEOUT' });
+        expect(timed.data.output).toMatchObject({
+          status: 'timeout',
+          batchId: 'MONITOR-TIMEOUT',
+          checks: 1,
+        });
+      expect(monitorReads - readsBeforeTimeout).toBe(1);
       expect(task.state).toBe('RUNNING');
       expect(writes).toHaveLength(2);
       const learnedTask = {

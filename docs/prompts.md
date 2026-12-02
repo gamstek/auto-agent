@@ -38,7 +38,7 @@ Corax 自身注入可用技能目录、匹配后加载及资源相对路径指�
 
 文件任务在返回实际文件结果及相关核验范围后结束，不因生成 SAM 自动进入设备控制。概要报告内部选项通过 summaryReport 显式写入并由 inspect/compare 读回核验；Skill 按《模板定义》构造开关列表和两个 P/P0 值，不能以整体报告勾选代替子项核验，也不把底座选项当作文档方案。文档中两项 BJH 字段名称歧义继续保留，未确认前不猜映射。外部流程模拟器仅用于用户明确要求的模拟，不是真实服务缺失时的替代。开发用行为/触发评测规格位于 `tests/skills/device-automation/`，不作为发布资源或实际模型评测成绩。
 
-当前应用通过 Climber MCP 的 sam_file 提供 SAM 宿主文件能力；启用配置后再提供设备工具。MCP 包拥有工具契约、实现与完整产品配置，Skill 参考文档拥有产品、单位和工作流指导；角色不重复这些契约。通用执行由真实 Host Provider 提供，保留 Corax 原生工具；Windows 使用随包 BusyBox 的 POSIX 语法。
+Climber MCP 的 sam_file 提供 SAM 宿主文件能力；启用配置后再提供设备工具。MCP 包拥有工具契约，sam-files 共享格式读写与完整产品配置。device-automation 按任务分别指引设备操作、SAM 配置或[离线吸附报告](../corax/skills/device-automation/references/report.md)；角色不重复这些契约。通用执行由真实 Host Provider 提供，保留 Corax 原生工具；Windows 使用随包 BusyBox 的 POSIX 语法。
 
 材料咨询中的“本地资料不足 → 公开材料检索 → 来源核验 → 方法/模板建议”由 device-automation Skill 及其 Wiki 参考文档组织，复用当前实际可用的 Corax 搜索与网页读取能力。网页读取不等于提供了独立搜索工具；公开搜索页或文献索引可用于发现来源，材料特性仍需核验正文、摘要或技术文档。网络限制必须如实反馈，外部查证不自动摄入 Wiki，也不自动授权生成文件或控制设备。
 

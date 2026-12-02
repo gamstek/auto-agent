@@ -4,22 +4,22 @@ import {
   compareSummaryReport,
 } from './summary-report.js';
 
-export async function inspectSam(input, command = 'inspect') {
-  const fs = await import('node:fs/promises');
-  const { constants } = await import('node:fs');
-  const path = await import('node:path');
-  const { createHash } = await import('node:crypto');
-  const fail = (code, message) => {
-    throw Object.assign(new Error(message), { publicCode: code });
-  };
-  const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-  const finite = (v) => typeof v === 'number' && Number.isFinite(v);
-  const string = (v) =>
-    typeof v === 'string' && v.length > 0 && v.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(v);
-  const keys = (v, required, optional = []) =>
-    object(v) &&
-    required.every((k) => Object.hasOwn(v, k)) &&
-    Object.keys(v).every((k) => required.includes(k) || optional.includes(k));
+import * as path from 'node:path';
+import * as fs from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { createHash } from 'node:crypto';
+const fail = (code, message) => {
+  throw Object.assign(new Error(message), { publicCode: code });
+};
+const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const finite = (v) => typeof v === 'number' && Number.isFinite(v);
+const string = (v) =>
+  typeof v === 'string' && v.length > 0 && v.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(v);
+const keys = (v, required, optional = []) =>
+  object(v) &&
+  required.every((k) => Object.hasOwn(v, k)) &&
+  Object.keys(v).every((k) => required.includes(k) || optional.includes(k));
+function validateInspection(input, command) {
   if (!['inspect', 'compare'].includes(command))
     fail('INVALID_COMMAND', '使用 inspect 或 compare，并传入一个 JSON 参数。');
   if (
@@ -133,12 +133,16 @@ export async function inspectSam(input, command = 'inspect') {
     )
       fail('INVALID_INPUT', 'tolerances 只能为已请求的数值字段指定有限非负绝对公差。');
   }
+}
 
-  const stat = await fs.lstat(input.path);
+export async function readSamDocument(filePath) {
+  if (!string(filePath) || !path.isAbsolute(filePath) || !/\.(sam|smp)$/i.test(filePath))
+    fail('INVALID_INPUT', '请提供本机 SAM/SMP 文件的绝对路径。');
+  const stat = await fs.lstat(filePath);
   if (!stat.isFile() || stat.isSymbolicLink())
     fail('INVALID_FILE', '必须指定普通文件，不能是目录或符号链接。');
   if (stat.size > 32 * 1024 * 1024) fail('FILE_TOO_LARGE', 'SAM/SMP 超过 32 MiB 解析上限。');
-  const handle = await fs.open(input.path, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+  const handle = await fs.open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
   let bytes;
   try {
     const opened = await handle.stat();
@@ -203,6 +207,33 @@ export async function inspectSam(input, command = 'inspect') {
     fail('INVALID_JSON', '模板内部 JSON 无效或包含非有限数值。');
   }
   if (!object(root)) fail('INVALID_JSON', 'JSON 根节点必须为对象。');
+  return { root, status, format, bytes };
+}
+
+export function samStatusFamily(status) {
+  if (!Number.isInteger(status)) return null;
+  for (const [family, base] of [
+    ['g5', 0x1000],
+    ['g12', 0x2000],
+  ]) {
+    if (Object.hasOwn(states, status - base)) return family;
+  }
+  return null;
+}
+
+const states = {
+  0x10: 'new',
+  0x20: 'analysing',
+  0x40: 'completed',
+  0x80: 'interrupted',
+  0x100: 'imported',
+  0x200: 'adsorptive-parameters',
+  0x400: 'tube-parameters',
+};
+
+export async function inspectSam(input, command = 'inspect') {
+  validateInspection(input, command);
+  const { root, status, format, bytes } = await readSamDocument(input.path);
   const conditions = root['analysis conditions'];
   if (!object(conditions) || !object(conditions['isotherm collection']))
     fail('NOT_SAMPLE_TEMPLATE', '缺少样品实验条件；报告配置、吸附质或空管参数不是完整样品模板。');
@@ -225,21 +256,7 @@ export async function inspectSam(input, command = 'inspect') {
   const warn = (code, message) => {
     if (!warnings.some((w) => w.code === code)) warnings.push({ code, message });
   };
-  const states = {
-    0x10: 'new',
-    0x20: 'analysing',
-    0x40: 'completed',
-    0x80: 'interrupted',
-    0x100: 'imported',
-    0x200: 'adsorptive-parameters',
-    0x400: 'tube-parameters',
-  };
-  const family =
-    status !== null && Object.hasOwn(states, status - 0x1000)
-      ? 'g5'
-      : status !== null && Object.hasOwn(states, status - 0x2000)
-        ? 'g12'
-        : null;
+  const family = samStatusFamily(status);
   const state = family ? states[status - (family === 'g5' ? 0x1000 : 0x2000)] : 'unknown';
   const mismatchedProduct = family && input.product !== 's60pro' && family !== input.product;
   if (mismatchedProduct)

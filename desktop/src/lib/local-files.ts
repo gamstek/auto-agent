@@ -43,12 +43,9 @@ export function toolLocalFiles(part: CoraxMessagePart): LocalFile[] {
     }
   }
   if (!value || typeof value !== 'object') return [];
-  const output = value as { artifacts?: unknown[]; supplementPdf?: unknown };
-  const entries = Array.isArray(output.artifacts)
-    ? output.artifacts.slice(0, 16)
-    : part.toolName === 'report_analysis'
-      ? [{ path: output.supplementPdf, kind: 'file' }]
-      : [];
+  const output = value as { artifacts?: unknown[] };
+  if (!Array.isArray(output.artifacts)) return [];
+  const entries = output.artifacts.slice(0, 16);
   const files = new Map<string, LocalFile>();
   for (const entry of entries) {
     if (!entry || typeof entry !== 'object') continue;

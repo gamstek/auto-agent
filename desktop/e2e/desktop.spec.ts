@@ -2044,8 +2044,10 @@ test('chat file results and local links offer explicit desktop file actions', as
         result: {
           kind: 'tool-result',
           callId: 'supplement-report',
-          toolName: 'report_analysis',
-          output: JSON.stringify({ supplementPdf: 'C:/Reports/补充报告.pdf' }),
+          toolName: 'report',
+          output: JSON.stringify({
+            artifacts: [{ path: 'C:/Reports/补充报告.pdf', kind: 'file' }],
+          }),
         },
       },
       meta: { id: 'supplement-report-event', at: '2026-11-11T00:00:00Z' },

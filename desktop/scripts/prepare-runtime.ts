@@ -1,12 +1,10 @@
-import { chmod, copyFile, mkdir, rm, stat, readFile, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { build } from 'esbuild';
 import { pnpmCommand } from '../../scripts/shared/pnpm';
 import { startProcess } from '../../scripts/shared/process';
 import { preparePublishedTree } from './runtime-tree';
-import { verifyCoraxRuntime } from './corax-runtime';
-import { hostRuntimeDirectory } from 'auto-agent/host-runtime';
-import { verifyNldftAssets } from 'auto-agent/nldft-models';
+import { verifyDesktopRuntime } from './verify-runtime';
 import { prepareMacosNode } from './prepare-macos-node';
 
 const root = resolve(import.meta.dirname, '../..');
@@ -60,63 +58,29 @@ else {
   await copyFile(process.execPath, nativeNode);
   if (process.platform !== 'win32') await chmod(nativeNode, 0o755);
 }
-const license = await fetch(
-  `https://raw.githubusercontent.com/nodejs/node/v${process.versions.node}/LICENSE`,
-);
-if (!license.ok) throw new Error('Could not retrieve the license for the bundled Node.js runtime');
-await writeFile(join(output, 'NODE-LICENSE'), await license.text());
-for (const path of [
-  ...(process.platform === 'win32' ? ['install-reset.mjs'] : []),
-  '.output/server/index.mjs',
-  'skills/device-automation/assets/library.sqlite',
-  'node_modules/@auto-agent/climber-mcp/src/cli.ts',
-  'node_modules/@auto-agent/climber-mcp/src/sam/sam.js',
-  'node_modules/@auto-agent/climber-mcp/src/sam/sam-write.js',
-  'node_modules/@auto-agent/climber-mcp/src/sam/sam-generate.js',
-  'node_modules/@auto-agent/climber-mcp/src/sam/sam-profiles.json',
-  'node_modules/@coraxjs/core/bin/corax.js',
-  'node_modules/tsx/package.json',
-  'sandbox.ts',
-  'memory.ts',
-]) {
-  if (!(await stat(join(output, path))).isFile())
-    throw new Error(`Runtime resource missing: ${path}`);
-}
-if (process.platform === 'win32') {
-  for (const name of [
-    'busybox.exe',
-    'rg.exe',
-    'busybox-source.tgz',
-    'ripgrep.zip',
-    'NOTICE.txt',
-    'RIPGREP-COPYING',
-    'RIPGREP-LICENSE-MIT',
-  ])
-    if (!(await stat(join(hostRuntimeDirectory(output), name))).isFile())
-      throw new Error(`Packaged native host resource missing: ${name}`);
-}
-const deployed = JSON.parse(await readFile(join(output, 'package.json'), 'utf8'));
-await verifyCoraxRuntime(output);
-await verifyNldftAssets(output);
-if (deployed.name !== 'auto-agent')
-  throw new Error('Packaged runtime must preserve the auto-agent session identity');
-if (!deployed.dependencies?.['@coraxjs/core'])
-  throw new Error('Packaged runtime is missing its registry Corax dependency');
-if (!deployed.dependencies?.['@auto-agent/climber-mcp'])
-  throw new Error('Packaged runtime is missing its Climber MCP dependency');
-const prepared = JSON.parse(
-  await readFile(join(output, '.output/.corax/compile/sandbox-prepared-artifacts.json'), 'utf8'),
-);
-if (
-  !prepared.entries?.length ||
-  prepared.entries.some((entry: { providerName: string }) => entry.providerName !== 'host')
-)
-  throw new Error(
-    'Packaged runtime must select the real host sandbox, not a virtual sandbox template',
+async function includeNodeLicense() {
+  const destination = join(output, 'NODE-LICENSE');
+  if (process.platform === 'win32') {
+    // Official Windows Node distributions ship the matching license beside node.exe.
+    try {
+      await copyFile(join(dirname(process.execPath), 'LICENSE'), destination);
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  const license = await fetch(
+    `https://raw.githubusercontent.com/nodejs/node/v${process.versions.node}/LICENSE`,
   );
+  if (!license.ok)
+    throw new Error('Could not retrieve the license for the bundled Node.js runtime');
+  await writeFile(destination, await license.text());
+}
+await includeNodeLicense();
 // PATH launchers and dependency source maps are deployment/debugging artifacts,
 // not runtime inputs. Keep sources, declarations, licenses and native/WASM assets.
 const sourceMapBytes = await preparePublishedTree(output);
+await verifyDesktopRuntime(output);
 if (signRuntime) {
   const signing = startProcess(
     '/bin/bash',

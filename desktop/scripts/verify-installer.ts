@@ -4,8 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { startProcess } from '../../scripts/shared/process';
-import { verifyCoraxRuntime } from './corax-runtime';
-import { verifyNldftAssets } from 'auto-agent/nldft-models';
+import { verifyDesktopRuntime } from './verify-runtime';
 
 // Extract rather than execute NSIS: verification must never touch the developer's
 // registry, installed application or ~/.auto-agent data-layout marker.
@@ -29,18 +28,7 @@ try {
   });
   assert.equal(await extraction.exited, 0, 'Could not extract the NSIS payload with 7-Zip');
   const runtime = join(extracted, 'runtime');
-  for (const resource of [
-    'node.exe',
-    'NODE-LICENSE',
-    'install-reset.mjs',
-    'node_modules/@coraxjs/core/package.json',
-    'node_modules/tsx/package.json',
-    'node_modules/@auto-agent/climber-mcp/src/sam/sam-profiles.json',
-    'skills/device-automation/assets/library.sqlite',
-  ])
-    assert.ok((await stat(join(runtime, resource))).isFile(), `Missing installed ${resource}`);
-  await verifyCoraxRuntime(runtime);
-  await verifyNldftAssets(runtime);
+  await verifyDesktopRuntime(runtime);
   for (const obsolete of ['backend', 'auto-agent-backend.exe', 'runtime/bun.exe'])
     await assert.rejects(stat(join(extracted, obsolete)), { code: 'ENOENT' });
 

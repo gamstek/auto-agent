@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { stpVolumePerMmol, type Branch, type Point } from '../isotherm';
-import { readLocalFile } from '../read-file';
+import { readLocalFile } from './read-file';
 
 export type ReportPoint = Point & {
   pressureMmHg: number;
