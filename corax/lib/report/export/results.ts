@@ -1,12 +1,19 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import type { readSamIsotherm } from '../sources/sam';
+import type { Isotherm } from '../isotherm';
+type ResultSource = {
+  sample?: string;
+  sha256: string;
+  isotherm: Isotherm;
+  kind?: 'SAM' | 'PDF' | 'XLSX' | 'isotherm';
+  locator?: unknown;
+};
 import type { calculateIsotherm } from '../calculate';
 import { fittedPressureRange, fitUptakeUnit } from '../isotherm';
 
 export function summarizeSamResults(
-  source: Awaited<ReturnType<typeof readSamIsotherm>>,
+  source: ResultSource,
   results: Awaited<ReturnType<typeof calculateIsotherm>>,
 ) {
   const { branches } = source.isotherm;
@@ -55,7 +62,7 @@ export function summarizeSamResults(
 
 export async function saveSamResults(
   dataDir: string,
-  source: Awaited<ReturnType<typeof readSamIsotherm>>,
+  source: ResultSource,
   results: Awaited<ReturnType<typeof calculateIsotherm>>,
   comparison = summarizeSamResults(source, results),
 ) {
@@ -67,7 +74,10 @@ export async function saveSamResults(
     path,
     JSON.stringify({
       schemaVersion: 2,
-      samSha256: source.sha256,
+      ...(source.kind === undefined || source.kind === 'SAM' ? { samSha256: source.sha256 } : {}),
+      sourceSha256: source.sha256,
+      sourceKind: source.kind ?? 'SAM',
+      locator: source.locator,
       sample: source.sample,
       gas,
       temperatureK,

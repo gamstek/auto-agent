@@ -3,6 +3,83 @@ import { test } from 'node:test';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { APICallError, generateText, streamText, wrapLanguageModel } from 'ai';
 import { modelErrorMiddleware } from '../../corax/lib/model/errors';
+import { imageAttachments } from '../../corax/lib/model/image-attachments';
+
+test('provider receives images and follow-up text but not historical document attachments', async () => {
+  let calls = 0;
+  const provider = createOpenAICompatible({
+    name: 'fixture',
+    baseURL: 'http://fixture.invalid',
+    fetch: (async (_url, init) => {
+      calls++;
+      const wire = String(init?.body);
+      assert.ok(!wire.includes('file_data'));
+      assert.ok(!wire.includes('PRIVATE_DOCUMENT'));
+      assert.ok(!wire.includes('unverified.invalid'));
+      assert.ok(wire.includes('image_url'));
+      assert.ok(wire.includes('继续'));
+      return Response.json({
+        id: 'ok',
+        created: 1,
+        model: 'fixture',
+        choices: [
+          { index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' },
+        ],
+      });
+    }) as typeof fetch,
+  });
+  const model = wrapLanguageModel({
+    model: provider.chatModel('fixture'),
+    middleware: imageAttachments,
+  });
+  const result = await generateText({
+    model,
+    maxRetries: 0,
+    messages: [
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'file',
+            mediaType: 'application/pdf',
+            filename: 'PRIVATE_DOCUMENT.pdf',
+            data: new Uint8Array([1, 2, 3]),
+          },
+          {
+            type: 'file',
+            mediaType: 'image/png',
+            data: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+          },
+        ],
+      },
+      { role: 'assistant', content: '收到' },
+      { role: 'user', content: '继续' },
+    ],
+  });
+  assert.equal(result.text, 'ok');
+  assert.equal(calls, 1);
+  await model.doGenerate({
+    prompt: [
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'file',
+            mediaType: 'image/png',
+            data: { type: 'url', url: new URL('https://unverified.invalid/file') },
+          },
+          {
+            type: 'file',
+            mediaType: 'image/png',
+            data: { type: 'data', data: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]) },
+          },
+          { type: 'text', text: '继续' },
+        ],
+      },
+    ],
+  });
+  assert.equal(calls, 2);
+});
 
 for (const status of [401, 403, 400]) {
   test(`model error reporting follows HTTP ${status}, not a provider name or a missing key`, async () => {

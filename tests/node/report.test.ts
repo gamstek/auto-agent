@@ -17,6 +17,8 @@ import { readSamIsotherm, exportSamPoints } from '../../corax/lib/report/sources
 import { saveSamResults } from '../../corax/lib/report/export/results';
 import { exportExcel } from '../../corax/lib/report/export/excel';
 import reportTool from '../../corax/tools/report';
+import readExcelTool from '../../corax/tools/read_excel';
+import { readExcelIsotherm } from '../../corax/lib/report/sources/excel';
 import { reportInput } from '../../corax/lib/report/input';
 import { readPrintedTables } from '../../corax/lib/report/sources/printed-tables';
 import { elapsedClock } from '../../corax/lib/report/display';
@@ -206,7 +208,8 @@ test('offline SAM model comparison persists full distributions and generates a s
         branchSource: 'SAM PointType',
         sha256: source.sha256,
         summaryMetrics: [],
-        samUnit: source.isotherm.uptakeUnit,
+        uptakeUnit: source.isotherm.uptakeUnit,
+        instrument: 'SiCOPE',
       },
       results,
       undefined,
@@ -305,6 +308,19 @@ test('offline SAM model comparison persists full distributions and generates a s
         ),
       );
       assert.equal(receipt.adsorptionCount, 1);
+      const inspected = JSON.parse(
+        String(
+          await reportTool.execute!(
+            { action: 'inspect', source: { type: 'sam', path: file, uptakeUnit: 'mmol/g' } },
+            {} as never,
+          ),
+        ),
+      );
+      assert.deepEqual(inspected.sampleMetadata, {
+        massG: 0.1383,
+        portRaw: '2',
+        completedAt: '2026/11/26 14:54:02',
+      });
       const excel = createRequire(resolve('corax/package.json'))('exceljs');
       const wb = new excel.Workbook();
       await wb.xlsx.readFile(receipt.reportExcel);
@@ -312,6 +328,151 @@ test('offline SAM model comparison persists full distributions and generates a s
       assert.equal(sheet.rowCount, 26);
       assert.equal(sheet.getCell('E3').value, '7.249144526054463e-7');
       assert.equal(typeof sheet.getCell('C3').value, 'number');
+      const imported = await readExcelIsotherm({ type: 'xlsx', path: receipt.reportExcel });
+      assert.equal(imported.locator.origin, 'SAM');
+      const repeat = JSON.parse(
+        String(
+          await reportTool.execute!(
+            {
+              action: 'export',
+              source: { type: 'xlsx', path: receipt.reportExcel },
+              output: { formats: ['xlsx'] },
+            },
+            {} as never,
+          ),
+        ),
+      );
+      const twice = await readExcelIsotherm({ type: 'xlsx', path: repeat.reportExcel });
+      assert.equal(twice.locator.origin, 'SAM');
+      assert.equal(twice.locator.originalSha256, receipt.samSha256);
+      const custom = wb.addWorksheet('独立实验');
+      custom.addRow([0.1, 10]);
+      const mixedPath = join(isolated, 'mixed.xlsx');
+      await wb.xlsx.writeFile(mixedPath);
+      const mixed = await readExcelIsotherm({
+        type: 'xlsx',
+        path: mixedPath,
+        mapping: {
+          sheet: custom.name,
+          firstRow: 1,
+          lastRow: 1,
+          pressureColumn: 'A',
+          uptakeColumn: 'B',
+          branch: 'adsorption',
+          gas: 'N2',
+          temperatureK: 77.3,
+          uptakeUnit: 'mmol/g',
+        },
+      });
+      assert.equal(mixed.locator.origin, 'XLSX');
+      assert.equal(mixed.locator.originalSha256, mixed.sha256);
+      assert.equal(mixed.locator.workbookProvenance?.originalSha256, receipt.samSha256);
+      const pdfBook = await exportExcel(
+        isolated,
+        {
+          kind: 'PDF',
+          sha256: 'a'.repeat(64),
+          gas: 'N2',
+          temperatureK: 77.3,
+          unit: 'cm3(STP)/g',
+          points: [{ branch: 'adsorption', pp0: 0.1, uptake: 10 }],
+          provenance: {
+            origin: 'PDF',
+            originalSha256: 'a'.repeat(64),
+            unverifiedUnitPages: [7],
+            rejectedRows: 2,
+          },
+        },
+        [],
+      );
+      assert.ok(pdfBook.reportExcel);
+      const restricted = JSON.parse(
+        String(
+          await reportTool.execute!(
+            {
+              action: 'export',
+              source: { type: 'xlsx', path: pdfBook.reportExcel },
+              output: { formats: ['xlsx'] },
+            },
+            {} as never,
+          ),
+        ),
+      );
+      await assert.rejects(
+        async () =>
+          reportTool.execute!(
+            {
+              action: 'analyze',
+              source: {
+                type: 'xlsx',
+                path: restricted.reportExcel,
+                mapping: {
+                  sheet: '导入等温线',
+                  firstRow: 2,
+                  lastRow: 2,
+                  pressureColumn: 'C',
+                  uptakeColumn: 'D',
+                  branch: 'adsorption',
+                  gas: 'N2',
+                  temperatureK: 77.3,
+                  uptakeUnit: 'cm3(STP)/g',
+                },
+              },
+              calculations: { bet: {} },
+            },
+            {} as never,
+          ),
+        /第 7 页.*不能复算/,
+      );
+      const original = await readSamIsotherm(file, 'mmol/g');
+      assert.deepEqual(imported.isotherm, original.isotherm);
+      const params = {
+        nldft: [
+          {
+            modelId: 'model001' as const,
+            branch: 'desorption' as const,
+            lambda: 0.02,
+            pointSelection: 'measured' as const,
+          },
+        ],
+      };
+      const checkedFit = JSON.parse(
+        String(
+          await reportTool.execute!(
+            {
+              action: 'analyze',
+              source: { type: 'xlsx', path: receipt.reportExcel },
+              calculations: params,
+            },
+            {} as never,
+          ),
+        ),
+      );
+      assert.deepEqual(
+        JSON.parse(await readFile(checkedFit.resultsPath, 'utf8')).results,
+        await calculateIsotherm(original.isotherm, params, undefined, projectRoot),
+      );
+      sheet.getCell('C3').value = 0.25;
+      const conflict = join(isolated, 'edited.xlsx');
+      await wb.xlsx.writeFile(conflict);
+      await assert.rejects(readExcelIsotherm({ type: 'xlsx', path: conflict }), /精度文本冲突/);
+      const mapped = await readExcelIsotherm({
+        type: 'xlsx',
+        path: conflict,
+        mapping: {
+          sheet: sheet.name,
+          firstRow: 3,
+          lastRow: 4,
+          branch: 'desorption',
+          pressureColumn: 'C',
+          uptakeColumn: 'D',
+          gas: 'N2',
+          temperatureK: 77.3,
+          uptakeUnit: 'mmol/g',
+        },
+      });
+      assert.equal(mapped.rows[0].pp0, 0.25);
+      assert.equal(mapped.locator.firstRow, 3);
       assert.ok(receipt.artifacts.some((a: { path: string }) => a.path === receipt.reportExcel));
       const fromPdf = JSON.parse(
         String(
@@ -1080,4 +1241,32 @@ test('summary continuation and HK detail preserve lengths and differential units
   assert.equal(r.hkPoints[0].widthUnit, 'Å');
   assert.equal(r.hkPoints[0].differentialUnit, 'cm³/g·Å');
   assert.equal(r.points.length, 0);
+});
+test('long Excel cell can be read to completion using the returned cursor', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'cell-pages-'));
+  try {
+    const { Workbook } = createRequire(resolve('corax/package.json'))('exceljs');
+    const wb = new Workbook();
+    const text = '长文本'.repeat(9000);
+    wb.addWorksheet('Data').getCell('A1').value = text;
+    const path = join(dir, 'long.xlsx');
+    await wb.xlsx.writeFile(path);
+    let request: { path: string; sheet: string; range: string; offset?: number } | null = {
+      path,
+      sheet: 'Data',
+      range: 'A1',
+    };
+    let joined = '',
+      pages = 0;
+    while (request) {
+      const part = JSON.parse(String(await readExcelTool.execute!(request, {} as never)));
+      joined += part.text;
+      request = part.next;
+      assert.ok(++pages <= 5);
+    }
+    assert.equal(JSON.parse(joined).value, text);
+    assert.ok(pages > 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

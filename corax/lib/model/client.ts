@@ -2,6 +2,7 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { wrapLanguageModel, type LanguageModelMiddleware } from 'ai';
 import type { AppConfig } from '../config/schema';
 import { modelErrorMiddleware } from './errors';
+import { imageAttachments } from './image-attachments';
 
 export function createConfiguredModel(
   config: Pick<AppConfig, 'baseURL' | 'model'>,
@@ -16,6 +17,6 @@ export function createConfiguredModel(
   });
   return wrapLanguageModel({
     model: provider.chatModel(config.model),
-    middleware: middleware ? [errors, middleware] : errors,
+    middleware: middleware ? [imageAttachments, errors, middleware] : [imageAttachments, errors],
   });
 }

@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, cp, rm, symlink, realpath, writeFile, lstat } from 'nod
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
+import { createRequire } from 'node:module';
 import { prepareHostRuntime } from '../../scripts/prepare-host';
 import {
   Client,
@@ -98,6 +99,8 @@ for (const mode of [
     let usedWiki = false;
     let usedHost = false;
     let parsedReport = false;
+    let readDocument = false,
+      readSheet = false;
     let usedHostFile = false;
     let usedGlob = false;
     let usedGrep = false;
@@ -195,6 +198,11 @@ for (const mode of [
     const outsideHostFile = join(temporary, 'outside-host-fixture.txt');
     const reportPath = join(temporary, 'SiCOPE report.pdf');
     await writeFile(reportPath, reportPdf());
+    const sheetPath = join(temporary, 'workbook.xlsx');
+    const excel = createRequire(join(root, 'corax/package.json'))('exceljs');
+    const wb = new excel.Workbook();
+    wb.addWorksheet('Data').getCell('B2').value = 6789;
+    await wb.xlsx.writeFile(sheetPath);
     const imagePath = join(temporary, 'conversation-image.png');
     const imageBase64 =
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2XcAAAAASUVORK5CYII=';
@@ -251,6 +259,9 @@ for (const mode of [
         arguments: { action: 'inspect', source: { type: 'pdf', path: reportPath } },
       },
       { name: 'read_file', arguments: { filePath: imagePath } },
+      { name: 'read_file', arguments: { filePath: reportPath } },
+      { name: 'read_pdf', arguments: { path: reportPath, startPage: 1, pageCount: 1 } },
+      { name: 'read_excel', arguments: { path: sheetPath, sheet: 'Data', range: 'B2' } },
       { name: 'sam_file', arguments: { operation: 'profiles', input: { product: 'g5' } } },
       { name: 'climber_get_health', arguments: {} },
       { name: 'climber_get_status', arguments: {} },
@@ -300,13 +311,24 @@ for (const mode of [
           );
         });
         if (
+          body.messages.some(
+            (m) =>
+              Array.isArray(m.content) &&
+              m.content.some((p) =>
+                ['file', 'audio_url', 'video_url', 'input_audio'].includes(p.type),
+              ),
+          )
+        )
+          throw new Error('Non-image attachment reached model');
+        if (
           body.stream &&
           (mode === 'development'
             ? JSON.stringify(
                 body.messages.filter((m) => m.role === 'user').at(-1)?.content ?? '',
               ).includes('reject-text-fixture')
-            : JSON.stringify(body.messages).includes('reject-input-fixture.pdf') &&
-              JSON.stringify(body.messages).includes('data:application/pdf;base64,'))
+            : JSON.stringify(
+                body.messages.filter((m) => m.role === 'user').at(-1)?.content ?? '',
+              ).includes('reject-text-fixture'))
         ) {
           rejectedRequests++;
           return Response.json(
@@ -405,6 +427,8 @@ for (const mode of [
         for (const message of body.messages.filter((message) => message.role === 'tool')) {
           const output = JSON.stringify(message.content);
           parsedReport ||= output.includes('reportSha256') && output.includes('pointCount');
+          readDocument ||= output.includes('totalPages') && output.includes('SiCOPE');
+          readSheet ||= output.includes('B2') && output.includes('6789');
           usedHost ||=
             output.includes('HOST-SHELL-OK') && output.includes('native-host-environment');
           usedHostFile ||= output.includes('HOST-FILE-OK');
@@ -719,7 +743,7 @@ for (const mode of [
         mode === 'development'
           ? 'reject-text-fixture'
           : createTextWithFileContent({
-              text: '请检查附件',
+              text: 'reject-text-fixture',
               bytes: Buffer.from(reportPdf()),
               mediaType: 'application/pdf',
               filename: 'reject-input-fixture.pdf',
@@ -769,6 +793,7 @@ for (const mode of [
       expect(usedWiki).toBe(true);
       expect(usedHost).toBe(true);
       expect(parsedReport).toBe(true);
+      expect(readDocument && readSheet).toBe(true);
       const nativeHistory = await client.fetch(
         `/corax/v1/session/${session.state.sessionId}/stream?startIndex=0&follow=false`,
       );

@@ -4,12 +4,16 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { calculateIsotherm } from '../calculate';
 import { fitUptakeUnit } from '../isotherm';
+import { reportFormatId, type WorkbookProvenance } from '../workbook-format';
 import type { readReport } from '../sources/pdf';
 
 type WorkbookSource = Partial<
-  Pick<Awaited<ReturnType<typeof readReport>>, 'hkMetrics' | 'hkPoints'>
+  Pick<Awaited<ReturnType<typeof readReport>>, 'hkMetrics' | 'hkPoints' | 'printed'>
 > & {
-  kind: 'SAM' | 'PDF';
+  kind: 'SAM' | 'PDF' | 'XLSX';
+  gas?: string;
+  temperatureK?: number;
+  provenance?: WorkbookProvenance;
   sample?: string;
   sha256: string;
   unit: string;
@@ -31,6 +35,9 @@ export async function exportExcel(
       !source.metrics?.length &&
       !source.hkMetrics?.length &&
       !source.hkPoints?.length &&
+      !source.printed?.tables.length &&
+      !source.printed?.formulas.length &&
+      !source.printed?.dftSettings.length &&
       !results.length &&
       !source.supplementNotes?.length
     )
@@ -40,10 +47,22 @@ export async function exportExcel(
     const { Workbook }: typeof import('exceljs') = createRequire(import.meta.url)('exceljs');
     const book = new Workbook();
     const summary = book.addWorksheet('报告概要');
+    const provenance = source.provenance ?? {
+      origin: source.kind,
+      originalSha256: source.sha256,
+      unverifiedUnitPages: [],
+      rejectedRows: 0,
+    };
     summary.addRows([
       ['样品', source.sample ?? '未记录'],
       ['数据来源', source.kind],
       ['SHA-256', source.sha256],
+      ['最初数据来源', provenance.origin],
+      ['原始文件 SHA-256', provenance.originalSha256],
+      ...(provenance.unverifiedUnitPages.length
+        ? [['单位未确认的原页', provenance.unverifiedUnitPages.join('、')]]
+        : []),
+      ['原报告排除行数', provenance.rejectedRows],
       ['点数', source.points.length],
       ['点表单位', source.unit],
       ['拟合吸附量与 RMSE 单位', fitUptakeUnit],
@@ -56,7 +75,36 @@ export async function exportExcel(
         ['原报告项目', '数值', '单位', '页码'],
         ...source.metrics.map((m) => [m.label, m.value, m.unit, m.page]),
       ]);
-    const points = book.addWorksheet(source.kind === 'SAM' ? '实测等温线' : 'PDF提取点');
+    const points = book.addWorksheet(
+      source.kind === 'SAM' ? '实测等温线' : source.kind === 'PDF' ? 'PDF提取点' : '导入等温线',
+    );
+    for (const [i, table] of (source.printed?.tables ?? []).entries()) {
+      const sheet = book.addWorksheet(`原表${i + 1} ${table.title}`);
+      sheet.addRow([...table.headers, '来源页']);
+      // The parsed point sheet is numeric. These are the original printed
+      // values: keep trailing zeros, multipage provenance and selection marks.
+      table.rows.forEach((row, j) => sheet.addRow([...row, table.rowPages[j]]));
+    }
+    const printed = source.printed;
+    if (printed && (printed.formulas.length || printed.dftSettings.length)) {
+      const sheet = book.addWorksheet('原报告方法与参数');
+      sheet.addRow(['方法', '原文', '来源页']);
+      for (const f of printed.formulas) sheet.addRow([f.method, f.text, f.page]);
+      for (const f of printed.dftSettings) sheet.addRow(['DFT', f.text, f.page]);
+    }
+    {
+      const meta = book.addWorksheet('_report', { state: 'hidden' });
+      meta.getCell('A1').value = reportFormatId;
+      meta.getCell('A3').value = JSON.stringify(provenance);
+      meta.getCell('A2').value = JSON.stringify({
+        sheet: points.name,
+        count: source.points.length,
+        sample: source.sample,
+        gas: source.gas,
+        temperatureK: source.temperatureK,
+        uptakeUnit: source.unit,
+      });
+    }
     if (source.hkMetrics?.length || source.hkPoints?.length) {
       const hk = book.addWorksheet('HK 原报告');
       hk.addRows([

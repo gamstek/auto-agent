@@ -1,5 +1,7 @@
 # 应用接入层
 
+`read_pdf` 和 `read_excel` 是通用的本地只读工具：分别返回指定页面的文本、工作表目录或单元格区域，结果不会作为二进制附件发送。`lib/documents` 提供共享读取层；`report` 直接使用该层读取完整科学数据，不串联工具也不从聊天文本重建点表。模型请求只保留 PNG、JPEG、WebP、GIF 图片附件；文档附件在请求投影中替换为提示，同样适用于历史消息和工具返回的文件。报告产物仍以本机路径交付。
+
 corax/lib 实现配置、Corax 宿主约定、Agent 通用 Wiki 装配及 Climber MCP 调用适配。本文未带前缀的 authored 路径相对独立应用包 corax/；仓库脚本通过 auto-agent 的 package exports 导入配置和 Wiki。Agent 循环属于 Corax，知识编译与页面发布属于 packages/llm-wiki；SAM/SMP 格式、产品 profile 和文件写入由 packages/sam-files 共享，Climber MCP 提供 sam_file 工具及设备控制。device-automation 通过 `report` 读取实测 SAM，批量拟合后可生成 PDF 和 Excel；完整模型分布及拟合曲线写入带源哈希的 JSON。桌面传输归 Rust，UI 投影归 React。
 
 Corax 将 `lib/` 作为 authored-module 目录编译，其中只放受支持的代码模块；架构说明保存在 docs，不把 README 混入编译目录。

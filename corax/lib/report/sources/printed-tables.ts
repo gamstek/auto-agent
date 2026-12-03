@@ -6,6 +6,7 @@ export type PrintedTable = {
   headers: string[];
   rows: string[][];
   pages: number[];
+  rowPages: number[];
 };
 const number = '[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?';
 const triple = new RegExp(`^(${number})\\s+(${number})\\s+(${number})(?:\\s+([*＊]))?$`);
@@ -158,7 +159,9 @@ export function readPrintedTables(pages: SectionPage[]) {
     ) {
       last.pages.push(page);
       last.rows.push(...rows);
-    } else tables.push({ kind, title, headers, rows, pages: [page] });
+      last.rowPages.push(...rows.map(() => page));
+    } else
+      tables.push({ kind, title, headers, rows, pages: [page], rowPages: rows.map(() => page) });
   }
   // Preserve significant digits printed by the instrument; pad display columns
   // uniformly rather than re-rounding values (especially at very low P/P0).

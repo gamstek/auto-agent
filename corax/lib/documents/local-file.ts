@@ -13,12 +13,12 @@ export async function readLocalFile(path: string, extension: string, limit: numb
     const data = new Uint8Array(stat.size);
     for (let offset = 0; offset < data.length;) {
       const { bytesRead } = await file.read(data, offset, data.length - offset, offset);
-      if (!bytesRead) throw new Error('读取时文件发生变化，请重新选择报告或模型。');
+      if (!bytesRead) throw new Error('读取时文件发生变化，请重新选择文件。');
       offset += bytesRead;
     }
     const after = await file.stat();
     if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs)
-      throw new Error('读取时文件发生变化，请重新选择报告或模型。');
+      throw new Error('读取时文件发生变化，请重新选择文件。');
     return data;
   } finally {
     await file.close();

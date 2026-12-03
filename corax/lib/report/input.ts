@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { calculationOptionsSchema, isothermSchema, modelIdSchema } from './contracts';
 import { supplementTarget } from './supplement';
+import { excelSource } from './sources/excel';
 
 const pdf = z.strictObject({
   type: z.literal('pdf'),
@@ -14,10 +15,11 @@ const sam = z.strictObject({
   path: z.string().min(1),
   uptakeUnit: isothermSchema.shape.uptakeUnit.describe('按仪器记录确认原始 Q 的单位。'),
 });
-const fileSource = z.discriminatedUnion('type', [sam, pdf]);
+const fileSource = z.discriminatedUnion('type', [sam, pdf, excelSource]);
 const source = z.discriminatedUnion('type', [
   pdf,
   sam,
+  excelSource,
   z.strictObject({ type: z.literal('isotherm'), data: isothermSchema }),
 ]);
 const output = z.strictObject({

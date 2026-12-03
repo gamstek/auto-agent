@@ -1,8 +1,5 @@
-import { createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
+import { readPdfPages } from '../../documents/pdf';
 import { stpVolumePerMmol, type Branch, type Point } from '../isotherm';
-import { readLocalFile } from './read-file';
 import { readPrintedTables } from './printed-tables';
 
 export type ReportPoint = Point & {
@@ -19,54 +16,8 @@ type ModelSection = {
 };
 
 export async function readReport(path: string, signal?: AbortSignal) {
-  const data = await readLocalFile(path, '.pdf', 32 * 1024 * 1024);
-  const sha256 = createHash('sha256').update(data).digest('hex');
-  // Let Node load PDF.js from its package so its worker and other assets stay adjacent.
-  const entry = createRequire(import.meta.url).resolve('pdfjs-dist/legacy/build/pdf.mjs');
-  const { getDocument }: typeof import('pdfjs-dist/legacy/build/pdf.mjs') = await import(
-    pathToFileURL(entry).href
-  );
-  const task = getDocument({ data, useSystemFonts: false, stopAtErrors: true });
-  const cancel = () => {
-    void task.destroy().catch(() => {});
-  };
-  signal?.addEventListener('abort', cancel, { once: true });
-  try {
-    signal?.throwIfAborted();
-    const doc = await task.promise;
-    if (doc.numPages > 150) throw new Error('报告超过 150 页。');
-    const pages: SectionPage[] = [];
-    for (let n = 1; n <= doc.numPages; n++) {
-      signal?.throwIfAborted();
-      const page = await doc.getPage(n);
-      const content = await page.getTextContent();
-      if (content.items.length > 20_000) throw new Error('报告单页文字项过多。');
-      const rows: { y: number; cells: { x: number; text: string }[] }[] = [];
-      for (const item of content.items) {
-        if (!('str' in item) || !item.str.trim()) continue;
-        const [, , , , x, y] = item.transform;
-        let row = rows.find((r) => Math.abs(r.y - y) < 2);
-        if (!row) rows.push((row = { y, cells: [] }));
-        row.cells.push({ x, text: item.str.trim() });
-      }
-      pages.push({
-        page: n,
-        lines: rows
-          .sort((a, b) => b.y - a.y)
-          .map((r) =>
-            r.cells
-              .sort((a, b) => a.x - b.x)
-              .map((c) => c.text)
-              .join(' '),
-          ),
-      });
-      page.cleanup();
-    }
-    return { ...parseReportPages(pages), sha256 };
-  } finally {
-    signal?.removeEventListener('abort', cancel);
-    await task.destroy();
-  }
+  const { pages, sha256 } = await readPdfPages(path, signal);
+  return { ...parseReportPages(pages), sha256 };
 }
 
 const numeric = '[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?';

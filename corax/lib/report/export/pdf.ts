@@ -15,7 +15,9 @@ type ReportInput = Pick<Report, 'summaryMetrics' | 'branchSource' | 'sha256'> &
   Partial<Pick<Report, 'hkMetrics' | 'hkPoints' | 'printed'>> & {
     sample: Partial<Report['sample']>;
     branches: Record<'adsorption' | 'desorption', readonly { pp0: number; uptake: number }[]>;
-    samUnit?: string;
+    uptakeUnit?: string;
+    instrument?: 'SiCOPE';
+    sheetLocator?: string;
     measuredRows?: readonly {
       pp0: number;
       uptake: number;
@@ -53,8 +55,9 @@ export async function exportSupplementPdf(
   signal?.throwIfAborted();
   const t = (zh: string, en: string) => (language === 'zh-CN' ? zh : en);
   const diagnostic = (message: string) => reportDiagnostic(message, language);
-  const heading = report.samUnit
-    ? t('SiCOPE 等温线分析报告', 'SiCOPE Isotherm Analysis Report')
+  const heading = report.uptakeUnit
+    ? (report.instrument === 'SiCOPE' ? 'SiCOPE ' : '') +
+      t('等温线分析报告', 'Isotherm Analysis Report')
     : !plan?.length && !results.length
       ? t('SiCOPE 原报告整理版', 'SiCOPE Source Report Extract')
       : t('SiCOPE 补充分析报告', 'SiCOPE Supplementary Analysis Report');
@@ -302,7 +305,9 @@ export async function exportSupplementPdf(
         [
           t('样品名称', 'Sample'),
           report.sample.name,
-          report.samUnit ? t('分析口（SAM 原值）', 'Port (SAM value)') : t('分析口', 'Port'),
+          report.sample.sam && report.uptakeUnit
+            ? t('分析口（SAM 原值）', 'Port (SAM value)')
+            : t('分析口', 'Port'),
           report.sample.port,
         ],
         [
@@ -326,7 +331,7 @@ export async function exportSupplementPdf(
       ],
       [0.18, 0.34, 0.2, 0.28],
     );
-    if (report.samUnit) {
+    if (report.uptakeUnit) {
       title(t('实测等温线', 'Measured isotherm'));
       chart(
         (['adsorption', 'desorption'] as const).map((branch) => ({
@@ -334,7 +339,7 @@ export async function exportSupplementPdf(
           points: report.branches[branch].map((p) => [p.pp0, p.uptake]),
         })),
         'P/P0',
-        `Q (${report.samUnit})`,
+        `Q (${report.uptakeUnit})`,
       );
     } else title(t('原报告概要', 'Original report summary'));
     if (report.summaryMetrics.length) {
@@ -344,7 +349,7 @@ export async function exportSupplementPdf(
         [0.62, 0.17, 0.13, 0.08],
         [1, 3],
       );
-    } else if (!report.samUnit)
+    } else if (!report.uptakeUnit)
       line(t('未提取到原报告摘要指标。', 'No original summary metrics were extracted.'));
     if (report.hkMetrics?.length || report.hkPoints?.length) {
       title(t('原报告 Horvath–Kawazoe', 'Original Horvath–Kawazoe results'));
@@ -378,7 +383,7 @@ export async function exportSupplementPdf(
         [
           'P/P0',
           'P (mmHg)',
-          `Q (${report.samUnit})`,
+          `Q (${report.uptakeUnit})`,
           t('累计耗时 (h:min)', 'Elapsed (h:min)'),
           'Psat (mmHg)',
         ],
@@ -687,7 +692,7 @@ export async function exportSupplementPdf(
                     markers: true,
                     points: raw.map((p): [number, number] => [
                       p.pp0,
-                      p.uptake * (report.samUnit === 'mmol/g' ? 22.414 : 1),
+                      p.uptake * (report.uptakeUnit === 'mmol/g' ? 22.414 : 1),
                     ]),
                   },
                 ]
@@ -790,7 +795,10 @@ export async function exportSupplementPdf(
     doc.addPage();
     title(t('计算记录', 'Calculation Trace'));
     if (report.sample.sam) line(`${t('原报告 SAM', 'Source SAM')}: ${report.sample.sam}`);
-    line(`${report.samUnit ? 'SAM' : t('原报告 PDF', 'Source PDF')} SHA-256: ${report.sha256}`);
+    if (report.sheetLocator) line(`Excel: ${report.sheetLocator}`);
+    line(
+      `${report.sheetLocator ? 'Excel' : report.uptakeUnit ? 'SAM' : t('原报告 PDF', 'Source PDF')} SHA-256: ${report.sha256}`,
+    );
     line(`${t('分支判定依据', 'Branch source')}: ${report.branchSource}`);
     for (const result of results) {
       if (result.error !== undefined) continue;

@@ -4,11 +4,15 @@
 
 ## 解读或重新排版仪器报告
 
-用 `report` 的 `inspect` 读取概要。用户只要求重新排版时，用 `export` 导出 PDF，省略 `calculations`。沿用原表的耗时、BET 数据点、t-Plot 厚度方程和选点标记、BJH 分箱。需要核对 HK 分布时，用 `get_points` 并指定 `series: "hk"`。如果 SAM 没有保存 HK，先看同测次的仪器 PDF；两处都没有依据时，说明缺少哪项数据。
+查仪器指标，把本地 PDF 路径直接传给 `report`：看概要用 `inspect`，核对等温线或 HK 分布用 `get_points`（HK 指定 `series: "hk"`）。查普通页文用 `read_pdf`。已有足够数据时直接回答，不重复读取。
+
+用户只要求重新排版时，用 `export` 导出 PDF，省略 `calculations`。沿用原表的耗时、BET 数据点、t-Plot 厚度方程和选点标记、BJH 分箱。如果 SAM 没有保存 HK，先看同测次的仪器 PDF；两处都没有依据时，说明缺少哪项数据。
 
 保留来源单位，包括孔径范围的两个端点和 DFT 阈值。若用户要求改用 nm，孔宽从 Å 换为 nm 时数值除以 10；微分孔容从每 Å 换为每 nm 时数值乘以 10。仅从 PDF 提取的数值，以印刷精度为限。
 
 ## 复算或推荐模型
+
+Excel 来源直接用 `source.type: "xlsx"` 读取本应用导出的点表。遇到自定义表格，先用 `read_excel` 查表头和单位，再把文件路径、工作表和列映射交给 `report`。不要逐行抄数。仅阅读普通 PDF 页文用 `read_pdf`；解读仪器指标直接用 `report`。
 
 BJH 复算采用用户指定的膜厚方程：Harkins–Jura、Halsey 或 Broekhoff–de Boer。对照原报告时，核对分箱上下界、平均孔宽和从大孔开始的累计值。BJH 图的累计孔容和 dV/dw 单位不同，读各自的纵轴。SiCOPE 的三种氮气碳孔核 model001、model002、model003 默认用 OPT 自动网格与样条拟合；报告注明实际使用的 λ。如要对照手选的正则化参数，再显式指定 λ。
 

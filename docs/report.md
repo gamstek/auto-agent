@@ -1,5 +1,9 @@
 # SiCOPE 报告分析
 
+普通文档阅读使用 `read_pdf`（页码从 1 开始，可按返回的 next 续读）或 `read_excel`（只给路径列出工作表，指定 sheet 和 range 读取区域）。不依赖模型支持 PDF 或 Excel 附件。
+
+`report` 支持 `source.type: "xlsx"`。本应用导出的带版本描述的点表可直接读回；其他工作簿需要在 `source.mapping` 指定工作表、数据首末行、压力列、吸附量列、分支、气体、温度及单位。例如：`{"sheet":"吸附数据","firstRow":2,"lastRow":50,"pressureColumn":"B","uptakeColumn":"C","branch":"adsorption","gas":"N2","temperatureK":77.3,"uptakeUnit":"cm3(STP)/g"}`。混合分支表使用 `branch: {column, adsorption, desorption}` 指定两种标记。数值列和精度文本冲突时需人工核对。计算默认返回摘要，完整数组保存在 `resultsPath`。
+
 `report` 按意图选择动作：`inspect` 只读取 SAM/PDF 概要；`analyze` 必须指定 `calculations`；`export` 必须指定 `output.formats`，可附带 `calculations` 在同一次调用中完成拟合和交付。`supplement` 针对 PDF，用 `targets` 指定需要补齐的项目，也可附带输出格式。`get_points` 分页读取 PDF 点表；`list_models`、`inspect_model`、`list_ads` 查询资源。
 
 ```json
