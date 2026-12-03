@@ -4,6 +4,7 @@ import { join, extname } from 'node:path';
 import { readSamDocument, samStatusFamily } from '@auto-agent/sam-files/reader';
 import { z } from 'zod';
 import type { Point, UptakeUnit } from '../isotherm';
+import { elapsedClock } from '../display';
 
 const measuredSample = z.object({
   'sample name': z.string().optional(),
@@ -17,6 +18,9 @@ const measuredSample = z.object({
         PointType: z.union([z.literal(0), z.literal(1)]),
         PP0: z.number().min(0).max(1.1),
         Q: z.number().nonnegative(),
+        P: z.unknown().optional(),
+        P0: z.unknown().optional(),
+        'Last Time': z.unknown().optional(),
       }),
     )
     .min(1)
@@ -49,12 +53,22 @@ export async function readSamIsotherm(path: string, uptakeUnit: UptakeUnit) {
     .safeParse(root.port);
   const completedAt = z.string().trim().min(1).safeParse(root.completed);
   const branches: { adsorption: Point[]; desorption: Point[] } = { adsorption: [], desorption: [] };
-  const rows = data['analysis data'].map(({ PointType, PP0: pp0, Q: uptake }, index) => {
-    const branch = PointType === 0 ? 'adsorption' : 'desorption';
-    // Keep zero-pressure baseline rows in the raw export, not in positive-pressure fits.
-    if (pp0 > 0) branches[branch].push({ pp0, uptake });
-    return { row: index + 1, branch, pp0, uptake };
-  });
+  const rows = data['analysis data'].map(
+    ({ PointType, PP0: pp0, Q: uptake, P, P0, 'Last Time': last }, index) => {
+      const branch = PointType === 0 ? 'adsorption' : 'desorption';
+      // Keep zero-pressure baseline rows in the raw export, not in positive-pressure fits.
+      if (pp0 > 0) branches[branch].push({ pp0, uptake });
+      return {
+        row: index + 1,
+        branch,
+        pp0,
+        uptake,
+        pressureMmHg: typeof P === 'number' ? P : undefined,
+        saturationMmHg: typeof P0 === 'number' ? P0 : undefined,
+        elapsed: elapsedClock(root.started, last),
+      };
+    },
+  );
   return {
     sample: data['sample name'],
     sampleMetadata: {

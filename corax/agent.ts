@@ -20,6 +20,7 @@ function model() {
   };
 }
 export default defineAgent({
+  limits: { maxInputTokensPerSession: 100_000_000 },
   model: defineDynamic({ events: { 'step.started': model } }),
   experimental: { workflow: { world: 'local' } },
 });

@@ -119,7 +119,16 @@ export async function calculateIsotherm(
       if (kernel.branch && branch && kernel.branch !== branch)
         throw new Error('选定的分支与模型文件标明的分支不一致。');
       const selected = branch ?? kernel.branch ?? 'adsorption';
-      const fit = await fitNldft(kernel, pointsFor(selected), { ...parameters, signal });
+      const optSupported = ['model001', 'model002', 'model003'].includes(modelId);
+      const pointSelection = parameters.pointSelection ?? (optSupported ? 'opt' : 'measured');
+      if (pointSelection === 'opt' && !optSupported)
+        throw new Error('当前模型核尚未验证 OPT 样条反演。');
+      const fit = await fitNldft(kernel, pointsFor(selected), {
+        ...parameters,
+        pointSelection,
+        poreWidthEdgesNm,
+        signal,
+      });
       results.push({
         model: 'NLDFT' as const,
         kernel: modelInfo(kernel),
@@ -127,8 +136,13 @@ export async function calculateIsotherm(
         options: parameters,
         properties,
         fitPointCount: fit.fit.length,
-        poreBands: fit.converged ? sumPoreBands(fit.distribution, poreWidthEdgesNm) : [],
         ...fit,
+        poreBands:
+          'poreBands' in fit
+            ? fit.poreBands
+            : fit.converged
+              ? sumPoreBands(fit.distribution, poreWidthEdgesNm)
+              : [],
       });
     } catch (error) {
       signal?.throwIfAborted();

@@ -55,6 +55,12 @@ export const calculationOptionsSchema = z.object({
       z
         .object({
           modelId: modelIdSchema,
+          pointSelection: z
+            .enum(['measured', 'opt'])
+            .optional()
+            .describe(
+              'model001/002/003 默认 opt：在实测范围内按核压力网格自动选点、对数孔宽样条反演；measured 为离散实测点模式。',
+            ),
           branch: z.enum(['adsorption', 'desorption']).optional(),
           ...pressureRange,
           lambda: z.number().min(0).max(1000).optional(),
@@ -73,7 +79,7 @@ export const calculationOptionsSchema = z.object({
           ...pressureRange,
           minDiameterNm: z.number().positive().optional(),
           maxDiameterNm: z.number().positive().optional(),
-          thickness: z.enum(['harkins-jura', 'halsey']).optional(),
+          thickness: z.enum(['harkins-jura', 'halsey', 'broekhoff-de-boer']).optional(),
           correction: z.enum(['standard', 'kjs']).optional(),
           fraction: z.number().min(0).max(1).optional(),
           kelvinFactorNm: z.number().positive().optional(),

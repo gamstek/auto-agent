@@ -1,6 +1,7 @@
 import { kernelResponse, type Kernel } from '../sicope/kernel';
 import type { Point } from '../isotherm';
 import { setImmediate } from 'node:timers/promises';
+import { fitSplineGrid } from './spline-grid';
 
 export const nldftMethod = 'g12-kernel-discrete-nnls-v1';
 
@@ -52,16 +53,48 @@ async function solve(h: Float64Array[], b: Float64Array, signal?: AbortSignal) {
 export async function fitNldft(
   kernel: Kernel,
   points: Point[],
-  options: { minPP0?: number; maxPP0?: number; lambda?: number; signal?: AbortSignal } = {},
+  options: {
+    minPP0?: number;
+    maxPP0?: number;
+    lambda?: number;
+    pointSelection?: 'measured' | 'opt';
+    poreWidthEdgesNm?: number[];
+    signal?: AbortSignal;
+  } = {},
 ) {
   const min = Math.max(options.minPP0 ?? 0, kernel.pressures[0]);
   const max = Math.min(options.maxPP0 ?? 1, kernel.pressures.at(-1)!);
-  const measured = points.filter(
+  const sourcePoints = points.filter(
     ({ pp0, uptake }) => pp0 >= min && pp0 <= max && uptake >= 0 && Number.isFinite(uptake),
   );
-  if (new Set(measured.map((point) => point.pp0)).size < 3 || !measured.some((p) => p.uptake > 0)) {
+  if (
+    new Set(sourcePoints.map((point) => point.pp0)).size < 3 ||
+    !sourcePoints.some((p) => p.uptake > 0)
+  ) {
     throw new Error('模型核与实测数据的重叠区间须有至少三个不同压力点和正吸附量。');
   }
+  if (options.pointSelection === 'opt') {
+    const selected = points.filter(
+      (p) => p.pp0 >= (options.minPP0 ?? 0) && p.pp0 <= (options.maxPP0 ?? 1) && p.uptake > 0,
+    );
+    if (selected.length < 3) throw new Error('OPT 选点至少需要三个有效实测点。');
+    const grid = resampleGrid(selected, kernel.pressures, min, max);
+    if (grid.length < 3) throw new Error('实测区间内不足三个核压力网格点。');
+    const fit = await fitSplineGrid(
+      kernel,
+      grid,
+      selected,
+      options.lambda,
+      options.signal,
+      options.poreWidthEdgesNm,
+    );
+    return {
+      ...fit,
+      sourcePointCount: points.length,
+      omittedPoints: points.length - selected.length,
+    };
+  }
+  const measured = sourcePoints;
   const a = measured.map((p) => kernelResponse(kernel, p.pp0));
   const n = kernel.widths.length;
   const m = a.length;
@@ -134,7 +167,9 @@ export async function fitNldft(
       converged,
       iterations,
     })),
-    omittedPoints: points.length - m,
+    pointSelection: 'measured',
+    sourcePointCount: points.length,
+    omittedPoints: points.length - sourcePoints.length,
     rmse: selected.rmse,
     distribution: kernel.widths.map((widthAngstrom, j) => ({
       widthAngstrom,
@@ -149,4 +184,43 @@ export async function fitNldft(
       residual: point.uptake - selected.fitted[i],
     })),
   };
+}
+
+// Interpolate only inside bracketing measurements. Segment weights use the
+// measured pressure coordinate, not the regularization parameter or bin width.
+function resampleGrid(points: Point[], grid: number[], min: number, max: number) {
+  const sorted = [...points].sort((a, b) => a.pp0 - b.pp0);
+  if (sorted.some((p, i) => i > 0 && p.pp0 === sorted[i - 1].pp0))
+    throw new Error('自动网格选点需要可区分的实测相对压力。');
+  const s = sorted.slice(1).map((b, i) => (b.uptake - sorted[i].uptake) / (b.pp0 - sorted[i].pp0));
+  const a = s[0],
+    b = s[1],
+    c = s.at(-2)!,
+    d = s.at(-1)!;
+  const slopes = [3 * a - 2 * b, 2 * a - b, ...s, 2 * d - c, 3 * d - 2 * c];
+  const weight = (a: number, b: number) => Math.abs(a - b) + Math.abs(a + b) / 2;
+  const deriv = sorted.map((_, i) => {
+    const l = weight(slopes[i], slopes[i + 1]),
+      r = weight(slopes[i + 2], slopes[i + 3]);
+    return l + r ? (r * slopes[i + 1] + l * slopes[i + 2]) / (l + r) : 0;
+  });
+  let j = 0;
+  return grid
+    .filter((p) => p >= min && p <= max && p >= sorted[0].pp0 && p <= sorted.at(-1)!.pp0)
+    .map((pp0) => {
+      while (j + 2 < sorted.length && sorted[j + 1].pp0 < pp0) j++;
+      const a = sorted[j],
+        b = sorted[j + 1],
+        dx = b.pp0 - a.pp0,
+        t = (pp0 - a.pp0) / dx,
+        u = 1 - t;
+      return {
+        pp0,
+        uptake:
+          (1 + 2 * t) * u * u * a.uptake +
+          t * t * (3 - 2 * t) * b.uptake +
+          dx * t * u * (u * deriv[j] - t * deriv[j + 1]),
+      };
+    })
+    .filter((p) => Number.isFinite(p.uptake) && p.uptake >= 0);
 }

@@ -54,6 +54,7 @@ export const reportInput = z
     }),
     z.strictObject({
       action: z.literal('get_points'),
+      series: z.enum(['isotherm', 'hk']).optional(),
       source: pdf.pick({ type: true, path: true }),
       offset: z.number().int().nonnegative().default(0),
       limit: z.number().int().min(1).max(100).default(40),
@@ -83,12 +84,5 @@ export const reportInput = z
       fail('output', '原始点 CSV 仅适用于 SAM 源文件。');
     if (req.output?.language && !formats.includes('pdf'))
       fail('output', '只有导出 PDF 时才需要指定语言。');
-    if (
-      req.action === 'export' &&
-      req.source.type === 'pdf' &&
-      formats.includes('pdf') &&
-      !req.calculations
-    )
-      fail('calculations', '从已有 PDF 生成补充 PDF 需要指定复算项目，或用 supplement 指定目标。');
   });
 export type ReportRequest = z.infer<typeof reportInput>;

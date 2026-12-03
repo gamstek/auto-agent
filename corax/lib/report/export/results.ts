@@ -27,6 +27,8 @@ export function summarizeSamResults(
         fitPointCount: r.fitPointCount,
         pressureRange: fittedPressureRange(r.fit),
         rmseUnit: fitUptakeUnit,
+        pointSelection: r.pointSelection,
+        regularizationSelection: r.selection,
         lambda: r.lambda,
         rmse: r.rmse,
         converged: r.converged,

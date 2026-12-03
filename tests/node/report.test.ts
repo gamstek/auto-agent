@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { join, resolve } from 'node:path';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -18,12 +18,79 @@ import { saveSamResults } from '../../corax/lib/report/export/results';
 import { exportExcel } from '../../corax/lib/report/export/excel';
 import reportTool from '../../corax/tools/report';
 import { reportInput } from '../../corax/lib/report/input';
+import { readPrintedTables } from '../../corax/lib/report/sources/printed-tables';
+import { elapsedClock } from '../../corax/lib/report/display';
+
+test('instrument tables retain printed time, continuation rows, selection marks and original formula', () => {
+  const { tables, formulas } = readPrintedTables([
+    {
+      page: 4,
+      lines: [
+        '相对 绝对 吸附量 耗时 饱和压力',
+        '压力 (mmHg) (cm³/g STP) (h:min)',
+        '01:22 765.857462',
+        '0.000000725 0.000557 10.5706 02:15 768.009520',
+      ],
+    },
+    {
+      page: 11,
+      lines: [
+        'BET 报告',
+        '相对 吸附量 1/[Q(p°/p-1)]',
+        '压力 (cm³/g STP)',
+        '0.01 2 0.005',
+        '0.02 3 0.006',
+        '0.03 4 0.007',
+      ],
+    },
+    {
+      page: 12,
+      lines: ['相对 吸附量 1/[Q(p°/p-1)]', '压力 (cm³/g STP)', '0.04 5 0.008', '0.05 6 0.009'],
+    },
+    {
+      page: 18,
+      lines: ['t-Plot 报告', '厚度范围：3.5000 到 5.0000 Å', 't = [13.99/(0.034-log(p/p°))]^0.5'],
+    },
+    {
+      page: 19,
+      lines: [
+        't-Plot 报告数据',
+        '相对压力 统计厚度 吸附量 合适的',
+        '(Å) (cm³/g STP)',
+        '0.06448 3.3800 323.9350',
+        '0.07929 3.5112 328.0585 *',
+      ],
+    },
+    {
+      page: 21,
+      lines: [
+        'BJH 吸附孔径分布报告',
+        '孔宽 平均孔宽 增量孔体积 累积孔体积 增量孔面积 累积孔面积',
+        '范围 (Å) (Å) (cm³/g) (cm³/g) (m²/g) (m²/g)',
+        '2797.2 - 1523.9 1810.5 0.000754 0.000754 0.017 0.017',
+      ],
+    },
+  ]);
+  assert.deepEqual(
+    tables.map((t) => t.rows.length),
+    [2, 5, 2, 1],
+  );
+  assert.equal(tables[0].rows[0][3], '01:22');
+  assert.equal(tables[0].rows[1][3], '02:15');
+  assert.deepEqual(
+    tables[2].rows.map((r) => r[3]),
+    ['', '*'],
+  );
+  assert.equal(formulas[1].text, 't = [13.99/(0.034-log(p/p°))]^0.5');
+  assert.equal(tables[3].rows[0][0], '2797.2 – 1523.9');
+  assert.equal(elapsedClock('2026/11/25 21:53:58', '2026-11-26 00:08:58'), '02:15');
+  assert.equal(elapsedClock(undefined, '2026-11-26 00:08:58'), undefined);
+});
 
 test('report contract rejects incompatible requests before file IO', () => {
   const source = { type: 'pdf', path: 'fixture.pdf' };
   for (const invalid of [
     { action: 'export', source, output: { formats: ['csv'] } },
-    { action: 'export', source, output: { formats: ['pdf'] } },
     { action: 'analyze', source },
     { action: 'inspect', source, output: { formats: ['xlsx'] } },
     { action: 'export', source },
@@ -85,8 +152,8 @@ test('offline SAM model comparison persists full distributions and generates a s
       source.isotherm,
       {
         nldft: [
-          { modelId: 'model001', branch: 'desorption', lambda: 0.02 },
-          { modelId: 'model003', branch: 'desorption', lambda: 0.02 },
+          { modelId: 'model001', branch: 'desorption', lambda: 0.02, pointSelection: 'measured' },
+          { modelId: 'model003', branch: 'desorption', lambda: 0.02, pointSelection: 'measured' },
         ],
       },
       undefined,
@@ -519,6 +586,29 @@ test('an explicitly adsorption-only table does not acquire a desorption branch f
 });
 const projectRoot = resolve(import.meta.dirname, '../../corax');
 
+test('OPT refuses pressure-only fits outside pore transition coverage', async () => {
+  const kernel = await loadModel('model001', projectRoot);
+  const high = kernel.pressures.filter((p) => p > Math.max(...kernel.transitions));
+  await assert.rejects(
+    fitNldft(
+      kernel,
+      high.map((pp0, i) => ({ pp0, uptake: i + 30 })),
+      { pointSelection: 'opt', lambda: 100 },
+    ),
+    /跃迁边界/,
+  );
+  const lowKernel = await loadModel('model003', projectRoot);
+  const low = lowKernel.pressures.filter((p) => p < Math.min(...lowKernel.transitions));
+  await assert.rejects(
+    fitNldft(
+      lowKernel,
+      low.map((pp0, i) => ({ pp0, uptake: i + 30 })),
+      { pointSelection: 'opt', lambda: 100 },
+    ),
+    /跃迁边界/,
+  );
+});
+
 test('BJH requires three measured desorption points in range before adding the shared point', async () => {
   const [result] = await calculateIsotherm(
     {
@@ -775,7 +865,12 @@ test(
     const ads = results.find((result) => result.model === 'BJH' && result.branch === 'adsorption');
     const des = results.find((result) => result.model === 'BJH' && result.branch === 'desorption');
     assert.ok('areaM2G' in bet && fit && 'distribution' in fit);
-    assert.ok(ads && 'totalAreaM2G' in ads && des && 'totalAreaM2G' in des);
+    assert.ok(
+      ads?.model === 'BJH' &&
+        'totalAreaM2G' in ads &&
+        des?.model === 'BJH' &&
+        'totalAreaM2G' in des,
+    );
     assert.ok(Math.abs(ads.totalAreaM2G - 193.4129) < 0.001);
     assert.ok(Math.abs(des.totalAreaM2G - 157.8203) < 0.001);
     assert.equal(des.sharedTurningPoint, true);
@@ -807,6 +902,91 @@ test(
 );
 
 const pcPath = process.env.SICOPE_PC_FIXTURE;
+const modelReferences = process.env.SICOPE_MODEL_REFERENCE_DIR;
+test(
+  'three SiCOPE exports: independent BJH bins and automatic DFT fits match printed references',
+  { skip: !modelReferences },
+  async () => {
+    const files = await readdir(modelReferences!);
+    for (const [tag, modelId, thickness] of [
+      ['Halsey', 'model001', 'halsey'],
+      ['Harkins', 'model002', 'harkins-jura'],
+      ['Broekhoff', 'model003', 'broekhoff-de-boer'],
+    ] as const) {
+      const file = files.find((f) => f.includes(tag) && /\.pdf$/i.test(f));
+      assert.ok(file);
+      const report = await readReport(join(modelReferences!, file));
+      const [ads, des, fit] = await calculateIsotherm(
+        { ...report.sample, branches: report.branches, uptakeUnit: 'cm3(STP)/g' },
+        {
+          bjh: [
+            { branch: 'adsorption', thickness },
+            { branch: 'desorption', thickness },
+          ],
+          nldft: [{ modelId }],
+        },
+        undefined,
+        projectRoot,
+      );
+      for (const [i, branch] of [ads, des].entries()) {
+        assert.ok(branch.model === 'BJH' && branch.error === undefined);
+        const ref = report.printed.tables.filter((t) => t.kind === 'bjh')[i];
+        assert.equal(branch.distribution.length, ref.rows.length);
+        for (const [j, b] of branch.distribution.entries()) {
+          const [range, avg, dv, cv, da, ca] = ref.rows[j];
+          const [hi, lo] = range.split(' – ').map(Number);
+          for (const [actual, expected, tolerance] of [
+            [b.highDiameterNm * 10, hi, 0.06],
+            [b.lowDiameterNm * 10, lo, 0.06],
+            [b.diameterNm * 10, +avg, 0.06],
+            [b.poreVolumeCm3G, +dv, 2e-6],
+            [b.cumulativeCm3G, +cv, 2e-6],
+            [b.areaM2G, +da, 0.003],
+            [b.cumulativeAreaM2G, +ca, 0.004],
+          ])
+            assert.ok(
+              Math.abs(actual - expected) < tolerance,
+              `${tag} ${i} bin ${j}: ${actual} vs ${expected}`,
+            );
+        }
+      }
+      assert.ok(fit.model === 'NLDFT' && fit.error === undefined && 'totalAreaM2G' in fit);
+      const bins = report.printed.tables.find((t) => t.kind === 'dft-bins')!.rows,
+        curve = report.printed.tables.find((t) => t.kind === 'dft-fit')!.rows;
+      const rmse = Number(
+        /：\s*([\d.]+)/.exec(
+          report.printed.dftSettings.find((f) => f.text.includes('拟合标准差'))!.text,
+        )![1],
+      );
+      assert.equal(fit.pointSelection, 'opt');
+      assert.equal(fit.lambda, 100);
+      const at2 = fit.distribution.find((p) => p.widthAngstrom === 20);
+      assert.ok(at2);
+      assert.equal(
+        fit.poreBands.find((b) => b.maxWidthNm === 2)?.cumulativeCm3G,
+        at2.cumulativeCm3G,
+      );
+      assert.ok(
+        Math.abs(fit.poreBands.reduce((s, b) => s + b.volumeCm3G, 0) - fit.totalPoreVolumeCm3G) <
+          1e-12,
+      );
+      assert.equal(fit.fit.length, curve.length);
+      assert.equal(fit.distribution.length, bins.length);
+      assert.ok(Math.abs(fit.rmse - rmse) < 0.002);
+      assert.ok(Math.abs(fit.totalPoreVolumeCm3G - Number(bins.at(-1)![1])) < 0.00002);
+      assert.ok(Math.abs(fit.totalAreaM2G - Number(bins.at(-1)![3])) < 0.2);
+      for (const [j, p] of fit.fit.entries()) {
+        assert.ok(Math.abs(p.pp0 - Number(curve[j][0])) < 5.1e-10);
+        assert.ok(Math.abs(p.fitted - Number(curve[j][2])) < 0.04);
+      }
+      assert.ok(
+        report.printed.tables.some(
+          (t) => t.kind === 'langmuir' && t.rows.length === 49 && t.headers[2].startsWith('p/Q'),
+        ),
+      );
+    }
+  },
+);
 test(
   'PC-C supplement leaves reported items alone and blocks missing desorption',
   { skip: !pcPath },
@@ -831,7 +1011,7 @@ test(
       {
         bet: { betsi: {} },
         bjh: [{ branch: 'desorption' }],
-        nldft: [{ modelId: 'model001', minPP0: 0.01, maxPP0: 0.9933 }],
+        nldft: [{ modelId: 'model001', minPP0: 0.01, maxPP0: 0.9933, pointSelection: 'measured' }],
       },
       undefined,
       projectRoot,
@@ -853,3 +1033,51 @@ test(
     }
   },
 );
+test('summary continuation and HK detail preserve lengths and differential units as printed', () => {
+  const r = parseReportPages([
+    { page: 1, lines: ['SiCOPE'] },
+    {
+      page: 2,
+      lines: [
+        '孔径 孔径',
+        '吸附平均孔径 (4V/A by BET)：16.584 Å',
+        'BJH 吸附平均孔宽度：28.729 Å',
+        '中值孔径：0.4692 nm',
+        '孔内总体积 <= 483.99 Å：0.51166 cm³/g',
+      ],
+    },
+    {
+      page: 9,
+      lines: ['Horvath-Kawazoe 报告 报告', '最大孔体积：0.524341 cm³/g', '中值孔径：4.692 Å'],
+    },
+    {
+      page: 10,
+      lines: [
+        'Horvath-Kawazoe 报告',
+        '绝对 相对 吸附量 孔宽 (Å) 累积孔体积 微分孔体积',
+        '压力 压力 (cm³/g STP) (cm³/g) (cm³/g·Å)',
+        '0.00629 0.000008184 21.76985 4.026 0.0337 0.0084',
+      ],
+    },
+  ]);
+  assert.deepEqual(
+    r.summaryMetrics.map((m) => [m.value, m.unit]),
+    [
+      [16.584, 'Å'],
+      [28.729, 'Å'],
+      [0.4692, 'nm'],
+      [0.51166, 'cm³/g'],
+    ],
+  );
+  assert.match(r.summaryMetrics[3].label, /483\.99 Å/);
+  assert.deepEqual(
+    r.hkMetrics.map((m) => [m.page, m.value, m.unit]),
+    [
+      [9, 0.524341, 'cm³/g'],
+      [9, 4.692, 'Å'],
+    ],
+  );
+  assert.equal(r.hkPoints[0].widthUnit, 'Å');
+  assert.equal(r.hkPoints[0].differentialUnit, 'cm³/g·Å');
+  assert.equal(r.points.length, 0);
+});

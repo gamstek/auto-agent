@@ -4,8 +4,11 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { calculateIsotherm } from '../calculate';
 import { fitUptakeUnit } from '../isotherm';
+import type { readReport } from '../sources/pdf';
 
-type WorkbookSource = {
+type WorkbookSource = Partial<
+  Pick<Awaited<ReturnType<typeof readReport>>, 'hkMetrics' | 'hkPoints'>
+> & {
   kind: 'SAM' | 'PDF';
   sample?: string;
   sha256: string;
@@ -26,6 +29,8 @@ export async function exportExcel(
     if (
       !source.points.length &&
       !source.metrics?.length &&
+      !source.hkMetrics?.length &&
+      !source.hkPoints?.length &&
       !results.length &&
       !source.supplementNotes?.length
     )
@@ -52,6 +57,37 @@ export async function exportExcel(
         ...source.metrics.map((m) => [m.label, m.value, m.unit, m.page]),
       ]);
     const points = book.addWorksheet(source.kind === 'SAM' ? '实测等温线' : 'PDF提取点');
+    if (source.hkMetrics?.length || source.hkPoints?.length) {
+      const hk = book.addWorksheet('HK 原报告');
+      hk.addRows([
+        ['指标', '数值', '单位', '来源页'],
+        ...(source.hkMetrics ?? []).map((m) => [m.label, m.value, m.unit, m.page]),
+      ]);
+      if (source.hkPoints?.length)
+        hk.addRows([
+          [],
+          [
+            'P/P0',
+            '孔宽',
+            '孔宽单位',
+            '累计孔容',
+            '累计孔容单位',
+            '微分孔容',
+            '微分孔容单位',
+            '来源页',
+          ],
+          ...source.hkPoints.map((p) => [
+            p.pp0,
+            p.width,
+            p.widthUnit,
+            p.cumulativeVolume,
+            p.volumeUnit,
+            p.differentialVolume,
+            p.differentialUnit,
+            p.page,
+          ]),
+        ]);
+    }
     points.addRow([
       '序号',
       '分支',

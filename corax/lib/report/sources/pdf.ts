@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { stpVolumePerMmol, type Branch, type Point } from '../isotherm';
 import { readLocalFile } from './read-file';
+import { readPrintedTables } from './printed-tables';
 
 export type ReportPoint = Point & {
   pressureMmHg: number;
@@ -69,6 +70,30 @@ export async function readReport(path: string, signal?: AbortSignal) {
 }
 
 const numeric = '[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?';
+const hkHeading = /Horvath[\s‐‑–-]*Kawazoe\s*报告/i;
+// Keep the manufacturer's length unit with the value, including thresholds
+// embedded in labels. NFC unifies Å and A + combining ring with Å.
+const scalar = new RegExp(
+  `^(.+?)\\s*[：:]\\s*(${numeric})\\s*(m[²2]\\s*\\/\\s*g|cm[³3]\\s*\\/\\s*g|Å|nm)\\s*$`,
+);
+function metricsOnPage({ page, lines }: SectionPage) {
+  return lines.flatMap((raw, i) => {
+    const match = scalar.exec(raw.normalize('NFC').trim());
+    if (!match || !Number.isFinite(Number(match[2]))) return [];
+    const prefix =
+      /^(?:\(\s*孔径\s*[<≤]|在\s*\d)/.test(match[1]) && i > 0
+        ? lines[i - 1].normalize('NFC') + ' '
+        : '';
+    return [
+      {
+        page,
+        label: prefix + match[1].trim(),
+        value: Number(match[2]),
+        unit: match[3].replace(/\s/g, ''),
+      },
+    ];
+  });
+}
 const tableRow = new RegExp(
   `^(${numeric})\\s+(${numeric})\\s+(${numeric})\\s+(\\d+:\\d{2})\\s+(${numeric})$`,
 );
@@ -93,17 +118,44 @@ export function parseReportPages(pages: SectionPage[]) {
   const gas = /测试气体\s*[：:]\s*(\S+)/.exec(text)?.[1]?.replace(/[₂]/g, '2').toUpperCase();
   const summary = pages.filter(
     ({ lines }) =>
-      !lines.some((line) => /等温线|Horvath-Kawazoe 报告/.test(line)) &&
-      lines.some((line) => /概要报告|^孔体积$|^孔径$/.test(line)),
+      !lines.some((line) => /等温线表格报告/.test(line) || hkHeading.test(line)) &&
+      lines.some((line) => /概要报告|^(孔体积|孔径)(?:\s+\1)*$/.test(line.trim())),
   );
-  const summaryMetrics = summary.flatMap(({ page, lines }) =>
-    lines.flatMap((line, i) => {
-      const metric = /^(.*?)\s*[：:]\s*([-+\d.eE]+)\s*(m[²2]\/g|cm[³3]\/g|Å)\s*$/.exec(line);
-      if (!metric || !Number.isFinite(Number(metric[2]))) return [];
-      const label = /^\(?孔径 <|^在 /.test(metric[1]) ? `${lines[i - 1]} ${metric[1]}` : metric[1];
-      return [{ page, label, value: Number(metric[2]), unit: metric[3] }];
-    }),
-  );
+  const summaryMetrics = summary.flatMap(metricsOnPage);
+  const hkPages = pages.filter(({ lines }) => lines.some((line) => hkHeading.test(line)));
+  const hkMetrics = hkPages.flatMap(metricsOnPage);
+  const hkPoints = hkPages.flatMap(({ lines, page }) => {
+    const headerIndex = lines.findIndex((line) => /孔宽.*累积孔体积.*微分孔体积/.test(line));
+    if (headerIndex < 0) return [];
+    const header = lines
+      .slice(headerIndex, headerIndex + 3)
+      .join(' ')
+      .normalize('NFC')
+      .replace(/\s/g, '');
+    const widthUnit = /孔宽[（(](Å|nm)[)）]/.exec(header)?.[1];
+    const differentialUnit = /[（(](cm[³3]\/g[·⋅/](?:Å|nm))[)）]/.exec(header)?.[1];
+    if (!widthUnit || !differentialUnit || !/[（(]cm[³3]\/g[)）]/.test(header)) return [];
+    return lines.slice(headerIndex + 1).flatMap((line) => {
+      const cols = line.trim().split(/\s+/);
+      if (
+        cols.length !== 6 ||
+        !cols.every((x) => new RegExp(`^${numeric}$`).test(x) && Number.isFinite(Number(x)))
+      )
+        return [];
+      return [
+        {
+          page,
+          pp0: Number(cols[1]),
+          width: Number(cols[3]),
+          widthUnit,
+          cumulativeVolume: Number(cols[4]),
+          volumeUnit: 'cm³/g',
+          differentialVolume: Number(cols[5]),
+          differentialUnit,
+        },
+      ];
+    });
+  });
   const points: ReportPoint[] = [];
   const unverifiedUnitPages: number[] = [];
   let rejectedRows = 0;
@@ -183,6 +235,9 @@ export function parseReportPages(pages: SectionPage[]) {
           : Math.round((Number(temperatureC) + 273.15) * 1000) / 1000,
     },
     summaryMetrics,
+    printed: readPrintedTables(pages),
+    hkMetrics,
+    hkPoints,
     modelSections: pages.flatMap(({ page, lines }) =>
       lines.flatMap<ModelSection>((line) => {
         const heading = line.trim();

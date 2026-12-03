@@ -1,6 +1,6 @@
 import type { Branch, Point } from '../isotherm';
 
-type Thickness = 'harkins-jura' | 'halsey';
+type Thickness = 'harkins-jura' | 'halsey' | 'broekhoff-de-boer';
 export type BjhParameters = {
   branch: Branch;
   minPP0?: number;
@@ -75,10 +75,22 @@ export function fitBjh(
     selected.unshift(adsorptionTurningPoint);
     checkTrend(selected);
   }
-  const film = (p: number) =>
-    thickness === 'halsey'
-      ? 0.354 * (-5 / Math.log(p)) ** (1 / 3)
-      : Math.sqrt(13.99 / (0.034 - Math.log10(p))) / 10;
+  const film = (p: number) => {
+    if (thickness === 'halsey') return 0.354 * (-5 / Math.log(p)) ** 0.333;
+    if (thickness === 'harkins-jura') return Math.sqrt(13.99 / (0.034 - Math.log10(p))) / 10;
+    // SiCOPE BDB: log10(P/P0) = -16.11/t² + 0.1682 exp(-0.1137t), t in Å.
+    const target = Math.log10(p);
+    let lo = 0,
+      hi = 1;
+    const pressure = (t: number) => -16.11 / (t * t) + 0.1682 * Math.exp(-0.1137 * t);
+    while (pressure(hi) < target) hi *= 2;
+    for (let i = 0; i < 60; i++) {
+      const mid = (lo + hi) / 2;
+      if (pressure(mid) < target) lo = mid;
+      else hi = mid;
+    }
+    return (lo + hi) / 20;
+  };
   const offset = correction === 'kjs' ? 0.3 : 0;
   const effectiveFactor = kelvinFactorNm / (1 + fraction);
   const rows = selected.map((p) => ({
@@ -90,6 +102,9 @@ export function fitBjh(
     highPP0: number;
     lowPP0: number;
     diameterNm: number;
+    highDiameterNm: number;
+    lowDiameterNm: number;
+    dvDDiameter: number;
     poreVolumeCm3G: number;
     areaM2G: number;
     dvDLogDiameter: number;
@@ -128,6 +143,9 @@ export function fitBjh(
     )
       throw new Error('BJH 孔径或体积计算无效。');
     bins.push({
+      highDiameterNm: 2 * (before.rk + before.t),
+      lowDiameterNm: 2 * (curr.rk + curr.t),
+      dvDDiameter: poreVolumeCm3G / (2 * (before.rk + before.t - (curr.rk + curr.t))),
       highPP0: before.pp0,
       lowPP0: curr.pp0,
       diameterNm,
@@ -141,7 +159,7 @@ export function fitBjh(
     totalAreaM2G = 0;
   const distribution = bins
     .filter((bin) => bin.diameterNm >= minDiameterNm && bin.diameterNm <= maxDiameterNm)
-    .sort((a, b) => a.diameterNm - b.diameterNm)
+    .sort((a, b) => b.diameterNm - a.diameterNm)
     .map((bin) => ({
       ...bin,
       cumulativeCm3G: (totalPoreVolumeCm3G += bin.poreVolumeCm3G),

@@ -71,6 +71,10 @@ export function parseKernel(bytes: Uint8Array) {
     sha256: createHash('sha256').update(bytes).digest('hex'),
     widths,
     pressures,
+    transitions: rows[2].slice(1),
+    discontinuities: transitionFlags,
+    beforeJump: rows[3].slice(1),
+    afterJump: rows[4].slice(1),
     curves,
     geometryCodes: rows[m + 5] ?? null,
   };

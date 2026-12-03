@@ -27,7 +27,7 @@ function startLabel(input: ReportRequest): string {
 
 export default defineTool({
   description:
-    'inspect 读取 SAM/PDF 概要；analyze 按 calculations 计算；export 按 output.formats 生成文件，可在同一次调用中指定 calculations；supplement 按 targets 补算 PDF 缺项，可同时导出。PDF 来源导出补充 PDF 需要复算。材料、孔形或分支不明确时不要猜测 DFT 核。list_models、inspect_model、list_ads 查询资源，get_points 分页读取 PDF 提取点。',
+    'inspect 读取 SAM/PDF 概要；analyze 按 calculations 计算；export 按 output.formats 生成文件，PDF 来源未指定计算时生成原报告整理版，保留原表数据、方程与单位；supplement 按 targets 补算 PDF 缺项。材料、孔形或分支不明确时不要猜测 DFT 核。list_models、inspect_model、list_ads 查询资源，get_points 分页读取 PDF 提取点。',
   inputSchema: reportInput,
   label: { start: startLabel },
   execute: (input, { abortSignal }) => runReport(input, abortSignal),

@@ -8,13 +8,22 @@ import type { readReport } from '../sources/pdf';
 import type { SupplementEntry } from '../supplement';
 import { reportDiagnostic } from './diagnostic-language';
 import { fittedPressureRange, fitUptakeUnit } from '../isotherm';
+import { displayNumber, decimals } from '../display';
 
 type Report = Awaited<ReturnType<typeof readReport>>;
-type ReportInput = Pick<Report, 'summaryMetrics' | 'branchSource' | 'sha256'> & {
-  sample: Partial<Report['sample']>;
-  branches: Record<'adsorption' | 'desorption', readonly { pp0: number; uptake: number }[]>;
-  samUnit?: string;
-};
+type ReportInput = Pick<Report, 'summaryMetrics' | 'branchSource' | 'sha256'> &
+  Partial<Pick<Report, 'hkMetrics' | 'hkPoints' | 'printed'>> & {
+    sample: Partial<Report['sample']>;
+    branches: Record<'adsorption' | 'desorption', readonly { pp0: number; uptake: number }[]>;
+    samUnit?: string;
+    measuredRows?: readonly {
+      pp0: number;
+      uptake: number;
+      pressureMmHg?: number;
+      saturationMmHg?: number;
+      elapsed?: string;
+    }[];
+  };
 type Results = Awaited<ReturnType<typeof calculateIsotherm>>;
 export type ReportLanguage = 'zh-CN' | 'en';
 
@@ -46,7 +55,9 @@ export async function exportSupplementPdf(
   const diagnostic = (message: string) => reportDiagnostic(message, language);
   const heading = report.samUnit
     ? t('SiCOPE 等温线分析报告', 'SiCOPE Isotherm Analysis Report')
-    : t('SiCOPE 补充分析报告', 'SiCOPE Supplementary Analysis Report');
+    : !plan?.length && !results.length
+      ? t('SiCOPE 原报告整理版', 'SiCOPE Source Report Extract')
+      : t('SiCOPE 补充分析报告', 'SiCOPE Supplementary Analysis Report');
   const PDFDocument: typeof import('pdfkit') = createRequire(import.meta.url)('pdfkit');
   const doc = new PDFDocument({
     size: 'A4',
@@ -106,7 +117,7 @@ export async function exportSupplementPdf(
       : text.replace(/[^\x20-\x7e]/gu, (ch) => `\\u{${ch.codePointAt(0)!.toString(16)}}`);
   };
   const title = (s: string) => {
-    if (doc.y + 56 > bottom()) doc.addPage();
+    if (doc.y + 110 > bottom()) doc.addPage();
     const y = doc.y + 14;
     doc.fontSize(14).fillColor('#20272d').text(s, left, y, { width: bodyWidth, align: 'center' });
     doc
@@ -195,23 +206,46 @@ export async function exportSupplementPdf(
     doc.y = savedY;
   };
   const chart = (
-    series: { name: string; points: readonly [number, number][] }[],
+    series: {
+      name: string;
+      points: readonly [number, number][];
+      markers?: boolean;
+      right?: boolean;
+    }[],
     xLabel: string,
     yLabel: string,
+    rightLabel?: string,
+    logWidth = false,
   ) => {
     if (doc.y + 244 > bottom()) doc.addPage();
     const x = left + 58,
       y = doc.y + 24,
-      w = right - x - 12,
+      w = right - x - (rightLabel ? 56 : 12),
       h = 155;
-    const all = series.flatMap((s) => s.points).filter((p) => p.every(Number.isFinite));
+    const valid = (p: readonly number[]) => p.every(Number.isFinite) && (!logWidth || p[0] > 0);
+    const all = series.flatMap((s) => s.points).filter(valid);
     if (all.length < 2) return;
     const minX = Math.min(...all.map((p) => p[0])),
       maxX = Math.max(...all.map((p) => p[0]));
-    const minY = Math.min(...all.map((p) => p[1])),
-      maxY = Math.max(...all.map((p) => p[1]));
+    const bounds = (rightAxis: boolean) => {
+      const ys = series
+        .filter((s) => !!s.right === rightAxis)
+        .flatMap((s) => s.points.filter(valid).map((p) => p[1]));
+      return ys.length ? [Math.min(...ys), Math.max(...ys)] : [0, 1];
+    };
+    const [minY, maxY] = bounds(false),
+      [rmin, rmax] = bounds(true);
+    const fx = (a: number) =>
+      x +
+      w *
+        (logWidth
+          ? Math.log(a / minX) / (Math.log(maxX / minX) || 1)
+          : (a - minX) / (maxX - minX || 1));
+    const fy = (b: number, rightAxis = false) =>
+      y + h - h * (rightAxis ? (b - rmin) / (rmax - rmin || 1) : (b - minY) / (maxY - minY || 1));
     doc.fontSize(8).fillColor('#16202b');
     fixed(yLabel, x, y - 15);
+    if (rightLabel) fixed(rightLabel, right - doc.widthOfString(rightLabel), y - 15);
     doc.strokeColor('#c9d7e2').rect(x, y, w, h).stroke();
     for (let i = 0; i <= 4; i++) {
       const gridY = y + h - (i * h) / 4;
@@ -222,23 +256,34 @@ export async function exportSupplementPdf(
           .moveTo(x, gridY)
           .lineTo(x + w, gridY)
           .stroke();
-      fixed(fmt(minX + ((maxX - minX) * i) / 4), x + (i * w) / 4 - 12, y + h + 4);
+      fixed(
+        fmt(logWidth ? minX * (maxX / minX) ** (i / 4) : minX + ((maxX - minX) * i) / 4),
+        x + (i * w) / 4 - 12,
+        y + h + 4,
+      );
       fixed(fmt(minY + ((maxY - minY) * i) / 4), left, gridY - 4);
+      if (rightLabel) fixed(fmt(rmin + ((rmax - rmin) * i) / 4), x + w + 4, gridY - 4);
     }
-    series.forEach(({ points, name }, i) => {
+    series.forEach(({ points, name, markers, right: rightAxis }, i) => {
       const color = i % 2 ? '#24548a' : '#a02b2b';
       doc.strokeColor(color).lineWidth(1.2);
-      points
-        .filter((p) => p.every(Number.isFinite))
-        .forEach(([a, b], j) => {
-          const px = x + ((a - minX) * w) / (maxX - minX || 1),
-            py = y + h - ((b - minY) * h) / (maxY - minY || 1);
+      if (!markers)
+        points.filter(valid).forEach(([a, b], j) => {
+          const px = fx(a),
+            py = fy(b, rightAxis);
           if (j) doc.lineTo(px, py);
           else doc.moveTo(px, py);
         });
       doc.stroke().fillColor(color);
       fixed(name, x + i * 110, y + h + 34);
     });
+    // Paint observations last so a fitted line cannot cover a selected point.
+    for (const [i, s] of series.entries())
+      for (const [a, b] of s.points.filter(valid)) {
+        doc
+          .circle(fx(a), fy(b, s.right), s.markers ? 2.6 : 1.6)
+          .fillAndStroke('#ffffff', i % 2 ? '#24548a' : '#a02b2b');
+      }
     doc.fillColor('#16202b');
     fixed(xLabel, x, y + h + 19, w);
     doc.x = left;
@@ -301,6 +346,134 @@ export async function exportSupplementPdf(
       );
     } else if (!report.samUnit)
       line(t('未提取到原报告摘要指标。', 'No original summary metrics were extracted.'));
+    if (report.hkMetrics?.length || report.hkPoints?.length) {
+      title(t('原报告 Horvath–Kawazoe', 'Original Horvath–Kawazoe results'));
+      if (report.hkMetrics?.length)
+        table(
+          [t('指标', 'Metric'), t('数值', 'Value'), t('单位', 'Unit'), t('来源页', 'Page')],
+          report.hkMetrics.map((m) => [m.label, m.value, m.unit, m.page]),
+        );
+      if (report.hkPoints?.length)
+        table(
+          [
+            'P/P0',
+            t('孔宽', 'Pore width'),
+            t('累计孔容', 'Cumulative volume'),
+            t('微分孔容', 'Differential volume'),
+            t('来源页', 'Page'),
+          ],
+          report.hkPoints.map((p) => [
+            p.pp0,
+            `${p.width} ${p.widthUnit}`,
+            `${p.cumulativeVolume} ${p.volumeUnit}`,
+            `${p.differentialVolume} ${p.differentialUnit}`,
+            p.page,
+          ]),
+        );
+    }
+    if (report.measuredRows?.length) {
+      doc.addPage();
+      title(t('等温线表格报告', 'Isotherm measurements'));
+      table(
+        [
+          'P/P0',
+          'P (mmHg)',
+          `Q (${report.samUnit})`,
+          t('累计耗时 (h:min)', 'Elapsed (h:min)'),
+          'Psat (mmHg)',
+        ],
+        report.measuredRows.map((p) => [
+          displayNumber(p.pp0, decimals.pp0),
+          displayNumber(p.pressureMmHg, decimals.pressure),
+          displayNumber(p.uptake, decimals.uptake),
+          p.elapsed ?? '—',
+          displayNumber(p.saturationMmHg, decimals.pressure),
+        ]),
+      );
+    }
+    for (const src of report.printed?.tables ?? []) {
+      doc.addPage();
+      title(`${src.title} · ${t('原页', 'Source pages')} ${src.pages.join(', ')}`);
+      for (const f of report.printed?.formulas ?? [])
+        if (src.title.startsWith(f.method)) line(`${f.text}  (${t('原页', 'p.')} ${f.page})`);
+      if (src.kind.startsWith('dft-'))
+        for (const setting of report.printed?.dftSettings ?? []) line(setting.text);
+      const series = (col: number): [number, number][] =>
+        src.rows.map((r) => [Number(r[0]), Number(r[col])]);
+      if (src.kind === 'dft-fit')
+        chart(
+          [
+            { name: '实验', points: series(1) },
+            { name: '拟合', points: series(2) },
+          ],
+          src.headers[0],
+          src.headers[1],
+          undefined,
+          true,
+        );
+      if (src.kind === 'dft-bins')
+        chart(
+          [
+            { name: '累计孔体积（左）', points: series(1) },
+            { name: '增量孔体积（右）', points: series(2), right: true },
+          ],
+          src.headers[0],
+          src.headers[1],
+          src.headers[2],
+          true,
+        );
+      if (src.kind === 'langmuir')
+        chart([{ name: 'p/Q 原表点', points: series(2) }], src.headers[0], src.headers[2]);
+      if (src.kind === 'bjh') {
+        const cumulative: [number, number][] = [];
+        const differential: [number, number][] = [];
+        for (const row of src.rows) {
+          const [hi, lo] = row[0].split(' – ').map(Number);
+          if (hi > lo && lo > 0) {
+            cumulative.push([+row[1], +row[3]]);
+            differential.push([+row[1], +row[2] / (hi - lo)]);
+          }
+        }
+        const unit = src.headers[1].includes('nm') ? 'nm' : 'Å';
+        chart(
+          [
+            { name: '累计孔体积（左）', points: cumulative },
+            { name: 'dV/dw（右）', points: differential, right: true },
+          ],
+          src.headers[1],
+          'V (cm³/g)',
+          `dV/dw (cm³/g/${unit})`,
+          true,
+        );
+      }
+      if (src.kind === 'bet' || src.kind === 'tplot') {
+        const pairs = (rows: string[][]): [number, number][] =>
+          rows.map((r) =>
+            src.kind === 'bet' ? [Number(r[0]), Number(r[2])] : [Number(r[1]), Number(r[2])],
+          );
+        chart(
+          src.kind === 'bet'
+            ? [
+                {
+                  name: t('原 BET 表数据', 'Source BET table'),
+                  points: pairs(src.rows),
+                  markers: true,
+                },
+              ]
+            : [
+                { name: t('原表范围', 'Tabulated range'), points: pairs(src.rows) },
+                {
+                  name: t('原表选点 (*)', 'Selected (*)'),
+                  points: pairs(src.rows.filter((r) => r[3] === '*')),
+                  markers: true,
+                },
+              ],
+          src.headers[src.kind === 'bet' ? 0 : 1],
+          src.headers[2],
+        );
+      }
+      table(src.headers, src.rows);
+    }
     if (plan?.length) {
       title(t('补算项目与处理状态', 'Requested items and outcomes'));
       const labels = {
@@ -350,7 +523,7 @@ export async function exportSupplementPdf(
         }
       }
     }
-    title(t('补算结果概要', 'Supplementary results'));
+    if (results.length) title(t('补算结果概要', 'Supplementary results'));
     const summaryRows: Cells[] = [];
     for (const result of results) {
       const name =
@@ -454,6 +627,10 @@ export async function exportSupplementPdf(
       } else {
         params.push(
           [t('模型核 / 算法', 'Kernel / method'), `${result.kernel.modelId} / ${result.method}`],
+          [
+            t('压力选点 / 正则化选择', 'Pressure grid / regularization'),
+            `${result.pointSelection === 'opt' ? t('核压力网格自动选点', 'Automatic kernel pressure grid') : t('实测压力', 'Measured pressure')} / ${result.selection === 'opt-ls' ? t('最小二乘拐点（独立选 λ）', 'Independent least-squares corner') : result.selection}`,
+          ],
           [t('相对压力范围', 'Pressure range'), pressureRange(...fittedPressureRange(result.fit))],
           [t('正则化参数 λ', 'Regularization λ'), result.lambda],
           [t('是否收敛', 'Converged'), result.converged ? t('是', 'Yes') : t('否', 'No')],
@@ -470,7 +647,11 @@ export async function exportSupplementPdf(
         ]);
         chart(
           [
-            { name: t('实测', 'Measured'), points: linear },
+            {
+              name: `${t('拟合选点', 'Selected points')} (${linear.length})`,
+              points: linear,
+              markers: true,
+            },
             ...(result.slope != null && result.intercept != null
               ? [
                   {
@@ -491,9 +672,27 @@ export async function exportSupplementPdf(
           points.map((p) => [String(p.pp0), String(p.uptake)]),
         );
       } else if ('kernel' in result && result.kernel && result.fit && result.distribution) {
+        const gridFit = result.pointSelection === 'opt';
+        const raw = report.branches[result.branch].filter((p) => p.pp0 > 0);
+        const experimental = gridFit ? t('网格插值', 'Interpolated') : t('实测值', 'Measured');
+        line(
+          `${t('原始正压力测量点', 'Measured positive-pressure points')}: ${raw.length} · ${t('拟合点数', 'Fit points')}: ${result.fit.length}`,
+        );
         chart(
           [
-            { name: t('实测', 'Measured'), points: result.fit.map((p) => [p.pp0, p.uptake]) },
+            ...(gridFit
+              ? [
+                  {
+                    name: t('实测点', 'Measurements'),
+                    markers: true,
+                    points: raw.map((p): [number, number] => [
+                      p.pp0,
+                      p.uptake * (report.samUnit === 'mmol/g' ? 22.414 : 1),
+                    ]),
+                  },
+                ]
+              : []),
+            { name: experimental, points: result.fit.map((p) => [p.pp0, p.uptake]) },
             { name: t('拟合', 'Fit'), points: result.fit.map((p) => [p.pp0, p.fitted]) },
           ],
           'p/p0',
@@ -517,12 +716,19 @@ export async function exportSupplementPdf(
         chart(
           [
             {
-              name: 'NLDFT',
+              name: t('增量孔容（右）', 'Increment (right)'),
+              right: true,
               points: result.distribution.map((p) => [p.widthAngstrom / 10, p.poreVolumeCm3G]),
+            },
+            {
+              name: t('累计孔容（左）', 'Cumulative (left)'),
+              points: result.distribution.map((p) => [p.widthAngstrom / 10, p.cumulativeCm3G]),
             },
           ],
           t('孔宽 nm', 'Pore width nm'),
-          t('分箱孔容 cm³/g', 'Volume per bin cm³/g'),
+          'V (cm³/g)',
+          'ΔV (cm³/g)',
+          true,
         );
         table(
           [
@@ -540,7 +746,7 @@ export async function exportSupplementPdf(
         table(
           [
             'p/p0',
-            ...[t('实测值', 'Measured'), t('拟合值', 'Fitted'), t('残差', 'Residual')].map(
+            ...[experimental, t('拟合值', 'Fitted'), t('残差', 'Residual')].map(
               (label) => `${label} (${fitUptakeUnit})`,
             ),
           ],
@@ -549,19 +755,35 @@ export async function exportSupplementPdf(
       } else if (result.model === 'BJH' && 'distribution' in result && result.distribution) {
         const bins = result.distribution;
         chart(
-          [{ name: 'BJH', points: bins.map((p) => [p.diameterNm, p.dvDLogDiameter]) }],
+          [
+            {
+              name: t('累计孔体积（左）', 'Cumulative (left)'),
+              points: bins.map((p) => [p.diameterNm, p.cumulativeCm3G]),
+            },
+            { name: 'dV/dw', right: true, points: bins.map((p) => [p.diameterNm, p.dvDDiameter]) },
+          ],
           t('孔径 nm', 'Pore diameter nm'),
-          'dV/dlogD cm³/g',
+          'V (cm³/g)',
+          'dV/dw (cm³/g/nm)',
+          true,
         );
         table(
           [
-            t('压力下限 p/p0', 'p/p0 low'),
+            t('孔宽范围 nm', 'Width range nm'),
             t('孔径 nm', 'Diameter nm'),
             t('孔容 cm³/g', 'Volume cm³/g'),
             t('累计孔容 cm³/g', 'Cumulative cm³/g'),
             t('面积 m²/g', 'Area m²/g'),
+            t('累计面积 m²/g', 'Cumulative area m²/g'),
           ],
-          bins.map((p) => [p.lowPP0, p.diameterNm, p.poreVolumeCm3G, p.cumulativeCm3G, p.areaM2G]),
+          bins.map((p) => [
+            `${fmt(p.highDiameterNm)} – ${fmt(p.lowDiameterNm)}`,
+            p.diameterNm,
+            p.poreVolumeCm3G,
+            p.cumulativeCm3G,
+            p.areaM2G,
+            p.cumulativeAreaM2G,
+          ]),
         );
       }
     }

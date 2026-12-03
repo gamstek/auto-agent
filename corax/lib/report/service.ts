@@ -26,11 +26,16 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
       return JSON.stringify(entries);
     }
     case 'get_points': {
-      const { sample, points, branchSource, unverifiedUnitPages, sha256 } = await readReport(
-        request.source.path,
-        abortSignal,
-      );
+      const {
+        sample,
+        points: isothermPoints,
+        hkPoints,
+        branchSource,
+        unverifiedUnitPages,
+        sha256,
+      } = await readReport(request.source.path, abortSignal);
       const end = request.offset + request.limit;
+      const points = request.series === 'hk' ? hkPoints : isothermPoints;
       return JSON.stringify({
         sample,
         reportSha256: sha256,
@@ -106,6 +111,7 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
                   temperatureK: conditions.temperatureK,
                 },
                 branches: source.measuredBranches,
+                measuredRows: source.rows,
                 sha256: source.sha256,
                 branchSource: 'SAM PointType',
                 summaryMetrics: [],
@@ -176,6 +182,8 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
   const {
     sample,
     summaryMetrics,
+    hkMetrics,
+    hkPoints,
     points,
     branches,
     branchSource,
@@ -218,7 +226,14 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
   let supplementPdf: string | undefined;
   let exportError: string | undefined;
   if (input.output?.formats.includes('pdf')) {
-    if (plan?.plan.length || results.some((result) => result.error === undefined)) {
+    const reflow =
+      input.action === 'export' &&
+      !input.calculations &&
+      (summaryMetrics.length ||
+        hkMetrics.length ||
+        hkPoints.length ||
+        report.printed.tables.length);
+    if (reflow || plan?.plan.length || results.some((result) => result.error === undefined)) {
       try {
         supplementPdf = await exportSupplementPdf(
           getRuntimeConfig().dataDir,
@@ -249,6 +264,8 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
             branch: ads.has(p) ? 'adsorption' : des.has(p) ? 'desorption' : 'unknown',
           })),
           metrics: summaryMetrics,
+          hkMetrics,
+          hkPoints,
           notes: [
             `提取精度受原报告印刷位数限制；分支依据：${branchLabel}；排除行数：${rejectedRows}`,
           ],
@@ -263,6 +280,8 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
     sample,
     reportSha256: sha256,
     summaryMetrics,
+    hkMetrics,
+    hkPointCount: hkPoints.length,
     modelSections: report.modelSections,
     pointCount: points.length,
     rejectedRows,
@@ -274,7 +293,18 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
     ...(plan && { supplementPlan: plan.plan }),
     reportPdf: supplementPdf,
     artifacts: [
-      ...(supplementPdf ? [{ path: supplementPdf, kind: 'file', label: '补充报告.pdf' }] : []),
+      ...(supplementPdf
+        ? [
+            {
+              path: supplementPdf,
+              kind: 'file',
+              label:
+                !input.calculations && input.action === 'export'
+                  ? '原报告整理版.pdf'
+                  : '补充报告.pdf',
+            },
+          ]
+        : []),
       ...(workbook?.reportExcel
         ? [{ path: workbook.reportExcel, kind: 'file', label: '吸附报告.xlsx' }]
         : []),
