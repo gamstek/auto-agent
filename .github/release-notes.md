@@ -1,12 +1,12 @@
-## Auto-Agent 2.0 Beta 12
+## Auto-Agent 2.0 Beta 13
 
-- 模型拒绝本轮输入时，可在原会话继续发送下一条消息。事件连接恢复后，无需刷新即可发送已有草稿。
-- 设置中统一使用“导出诊断包”。即使已切换会话，安装版也能记录运行时故障的时间、类别和可用的 HTTP 状态码，不包含聊天正文或密钥。
-- 导出完成后显示记录数；没有有效记录时会明确提示，不生成空包。
+- 支持从 SiCOPE SAM 的原始等温线生成 PDF 和 Excel 报告，保留低压点精度；仪器 PDF 可按原表的单位、耗时、选点和公式重新排版。
+- 修正 BJH 孔宽分箱和累计孔容方向；三种经过参考报告验证的氮气碳孔核支持自动网格选点，并在图表中区分实测点、插值点和拟合曲线。
+- Climber 后台跟踪到期后不再轮询；单会话累计输入 token 审批阈值由 4000 万提高到 1 亿。
 
 ### 安装与升级
 
-Windows x64 下载 `Auto-Agent_2.0.0-beta.12_x64-setup.exe`，或在“关于与诊断”检查 Beta 更新。安装包内置 Node.js；缺少 WebView2 时，安装器会下载其运行时。
+Windows x64 下载 `Auto-Agent_2.0.0-beta.13_x64-setup.exe`，或在“关于与诊断”检查 Beta 更新。安装包内置 Node.js；缺少 WebView2 时，安装器会下载其运行时。
 
 若本页提供 macOS DMG，Apple Silicon 请选择 `_aarch64.dmg`，Intel 请选择 `_x64.dmg`。打开 DMG 后将应用拖到 Applications。macOS 更新需手动安装新版本。
 
