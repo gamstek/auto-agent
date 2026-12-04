@@ -7,6 +7,7 @@ import { stpVolumePerMmol, type Branch, type Isotherm } from './isotherm';
 import { loadModel, modelInfo } from './sicope/models';
 import { normalizeGas, selectAds } from './sicope/resources';
 import { fitBet } from './solvers/bet';
+import { fitLangmuir, fitTPlot } from './solvers/linear-models';
 import { fitNldft } from './solvers/nldft';
 import { selectBetWindow } from './solvers/betsi';
 import { fitBjh } from './solvers/bjh';
@@ -30,8 +31,8 @@ export async function calculateIsotherm(
     branches,
     uptakeUnit,
   } = calculationInputSchema.parse(data);
-  const { bet, bjh, nldft, adsId } = calculationOptionsSchema.parse(options);
-  if (!bet && !bjh && !nldft) return [];
+  const { bet, bjh, nldft, adsId, langmuir, tplot } = calculationOptionsSchema.parse(options);
+  if (!bet && !bjh && !nldft && !langmuir && !tplot) return [];
   const results = [];
   const gas = normalizeGas(suppliedGas);
   signal?.throwIfAborted();
@@ -75,6 +76,40 @@ export async function calculateIsotherm(
         betsiEnabled: !!bet.betsi,
         error: (error as Error).message,
       });
+    }
+  }
+  if (langmuir) {
+    try {
+      results.push({
+        model: 'Langmuir' as const,
+        branch: 'adsorption',
+        properties,
+        ...fitLangmuir(pointsFor('adsorption'), langmuir, properties.crossSectionNm2),
+      });
+    } catch (e) {
+      results.push({
+        model: 'Langmuir' as const,
+        branch: 'adsorption',
+        error: (e as Error).message,
+      });
+    }
+  }
+  if (tplot) {
+    try {
+      const b = results.find((r) => r.model === 'BET');
+      results.push({
+        model: 't-Plot' as const,
+        branch: 'adsorption',
+        properties,
+        ...fitTPlot(
+          pointsFor('adsorption'),
+          tplot,
+          properties.densityConversionFactor,
+          b?.model === 'BET' && b.error === undefined ? b.areaM2G : undefined,
+        ),
+      });
+    } catch (e) {
+      results.push({ model: 't-Plot' as const, branch: 'adsorption', error: (e as Error).message });
     }
   }
   for (const spec of bjh ?? []) {

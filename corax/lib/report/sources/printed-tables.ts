@@ -1,4 +1,5 @@
 import type { SectionPage } from './pdf';
+import { pressureUnits } from './pressure-units';
 
 export type PrintedTable = {
   kind: 'bet' | 'tplot' | 'bjh' | 'isotherm' | 'langmuir' | 'dft-fit' | 'dft-bins';
@@ -131,15 +132,16 @@ export function readPrintedTables(pages: SectionPage[]) {
         const m = triple.exec(l.trim());
         if (m) rows.push(m.slice(1, 4));
       }
-    } else if (/耗时/.test(head) && qUnit && /mmHg/i.test(head)) {
+    } else if (/耗时/.test(head) && qUnit) {
+      const { absolute, saturation } = pressureUnits(lines.slice(start, start + 4));
       kind = 'isotherm';
       title = '等温线表格报告';
       headers = [
         '相对压力 (P/P0)',
-        '绝对压力 (mmHg)',
+        `绝对压力 (${absolute ?? '单位未确认'})`,
         `吸附量 (${qUnit})`,
         '耗时 (h:min)',
-        '饱和压力 (mmHg)',
+        `饱和压力 (${saturation ?? '单位未确认'})`,
       ];
       for (const l of lines.slice(start + 1)) {
         const m = isotherm.exec(l.trim());

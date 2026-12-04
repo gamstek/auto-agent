@@ -16,6 +16,7 @@ type ReportInput = Pick<Report, 'summaryMetrics' | 'branchSource' | 'sha256'> &
     sample: Partial<Report['sample']>;
     branches: Record<'adsorption' | 'desorption', readonly { pp0: number; uptake: number }[]>;
     uptakeUnit?: string;
+    sourceFormat?: 'PDF';
     instrument?: 'SiCOPE';
     sheetLocator?: string;
     measuredRows?: readonly {
@@ -539,7 +540,15 @@ export async function exportSupplementPdf(
         summaryRows.push([name, t('未完成', 'Failed'), diagnostic(result.error)]);
         continue;
       }
-      if (result.model === 'BET')
+      if (result.model === 'Langmuir' || result.model === 't-Plot')
+        summaryRows.push([
+          name,
+          result.warnings.length ? t('参见说明', 'See notes') : t('完成', 'Calculated'),
+          result.model === 'Langmuir'
+            ? `Qm = ${fmt(result.qm)} cm³(STP)/g · S = ${fmt(result.areaM2G)} m²/g`
+            : `${t('外表面积', 'External area')} ${fmt(result.externalAreaM2G)} m²/g · Vmicro = ${fmt(result.microporeVolumeCm3G)} cm³/g`,
+        ]);
+      else if (result.model === 'BET')
         summaryRows.push([
           result.betsiEnabled ? 'BETSI' : name,
           result.status === 'ok'
@@ -576,6 +585,54 @@ export async function exportSupplementPdf(
         [t('吸附质物性', 'Adsorptive properties'), result.properties.id],
         [t('计算点数', 'Fit points'), result.fitPointCount],
       ];
+      if (result.model === 'Langmuir' || result.model === 't-Plot') {
+        const lang = result.model === 'Langmuir',
+          x = lang ? 'p (mmHg)' : 't (Å)',
+          y = lang ? 'p/Q (mmHg·g/cm³ STP)' : 'Q (cm³ STP/g)';
+        fields([
+          ...params,
+          ['R²', result.rSquared],
+          [t('斜率', 'Slope'), result.slope],
+          [t('截距', 'Intercept'), result.intercept],
+          ...(lang
+            ? [
+                [
+                  t('相对压力范围', 'Relative pressure range'),
+                  pressureRange(result.minPP0, result.maxPP0),
+                ],
+                ['b (1/mmHg)', result.bPerMmHg],
+              ]
+            : [
+                [t('厚度曲线', 'Film model'), result.thickness],
+                [
+                  t('厚度范围 Å', 'Thickness range Å'),
+                  pressureRange(result.minThicknessA, result.maxThicknessA),
+                ],
+                [t('微孔面积 m²/g', 'Micropore area m²/g'), result.microporeAreaM2G],
+              ]),
+        ]);
+        for (const w of result.warnings) line(diagnostic(w));
+        chart(
+          [
+            {
+              name: t('选点', 'Selected'),
+              points: result.fitRows.map((p) => [p.x, p.y]),
+              markers: true,
+            },
+            {
+              name: t('拟合', 'Fit'),
+              points: [...result.fitRows].sort((a, b) => a.x - b.x).map((p) => [p.x, p.fitted]),
+            },
+          ],
+          x,
+          y,
+        );
+        table(
+          ['P/P0', x, y, t('拟合值', 'Fitted')],
+          result.fitRows.map((p) => [String(p.pp0), p.x, p.y, p.fitted]),
+        );
+        continue;
+      }
       if (result.model === 'BET') {
         params.push(
           [
@@ -797,7 +854,7 @@ export async function exportSupplementPdf(
     if (report.sample.sam) line(`${t('原报告 SAM', 'Source SAM')}: ${report.sample.sam}`);
     if (report.sheetLocator) line(`Excel: ${report.sheetLocator}`);
     line(
-      `${report.sheetLocator ? 'Excel' : report.uptakeUnit ? 'SAM' : t('原报告 PDF', 'Source PDF')} SHA-256: ${report.sha256}`,
+      `${report.sourceFormat ?? (report.sheetLocator ? 'Excel' : report.uptakeUnit ? 'SAM' : t('原报告 PDF', 'Source PDF'))} SHA-256: ${report.sha256}`,
     );
     line(`${t('分支判定依据', 'Branch source')}: ${report.branchSource}`);
     for (const result of results) {

@@ -33,17 +33,32 @@ const output = z.strictObject({
 const calculations = calculationOptionsSchema
   .strict()
   .refine(
-    (c) => !!(c.bet || c.bjh || c.nldft),
-    '请指定 BET、BJH 或 NLDFT；只读取数据时省略 calculations。',
+    (c) => !!(c.bet || c.bjh || c.nldft || c.langmuir || c.tplot),
+    '请指定至少一种计算方法；只读取数据时省略 calculations。',
   );
 
 export const reportInput = z
   .discriminatedUnion('action', [
+    z.strictObject({ action: z.literal('evidence'), source: fileSource }),
+    z.strictObject({
+      action: z.literal('compare'),
+      source: fileSource,
+      trials: z
+        .array(z.strictObject({ id: z.string().trim().min(1).max(80), calculations }))
+        .min(1)
+        .max(12)
+        .refine((ts) => new Set(ts.map((t) => t.id)).size === ts.length, '候选标识必须唯一。'),
+    }),
+    z.strictObject({ action: z.literal('plot'), source: fileSource }),
     z.strictObject({ action: z.literal('inspect'), source: fileSource }),
     z.strictObject({ action: z.literal('analyze'), source, calculations }),
     z.strictObject({
       action: z.literal('export'),
       source: fileSource,
+      trialRef: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/)
+        .optional(),
       calculations: calculations.optional(),
       output,
     }),
@@ -70,8 +85,12 @@ export const reportInput = z
     const fail = (field: string, message: string) =>
       ctx.addIssue({ code: 'custom', path: [field], message });
     const formats = req.output?.formats ?? [];
+    if (req.action === 'export' && req.trialRef && req.calculations)
+      fail('calculations', '导出时引用已有试算或指定计算参数，不能同时使用。');
     if (req.action === 'supplement' && req.calculations) {
       const { bet, nldft, bjh } = req.calculations;
+      if (req.calculations.langmuir || req.calculations.tplot)
+        fail('calculations', 'Langmuir 和 t-Plot 请用 analyze 或 export 指定复算。');
       if (bet && !req.targets.includes('bet'))
         fail('calculations', 'BET 参数需要对应的 bet 补算目标。');
       if (nldft && !req.targets.includes('nldft'))

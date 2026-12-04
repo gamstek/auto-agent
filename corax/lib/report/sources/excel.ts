@@ -10,6 +10,7 @@ const mapping = z.strictObject({
   lastRow: z.number().int().positive(),
   pressureColumn: column,
   uptakeColumn: column,
+  absolutePressureColumn: column.optional().describe('绝对压力列，仅限 mmHg'),
   branch: z.union([
     z.enum(['adsorption', 'desorption']),
     z.strictObject({ column, adsorption: z.string().min(1), desorption: z.string().min(1) }),
@@ -84,6 +85,8 @@ export async function readExcelIsotherm(input: z.infer<typeof excelSource>, sign
       lastRow: m.count + 1,
       pressureColumn: 'C',
       uptakeColumn: 'D',
+      absolutePressureColumn:
+        workbook.getWorksheet(m.sheet)?.getCell('H1').value === '绝对压力 (mmHg)' ? 'H' : undefined,
       branch: { column: 'B', adsorption: 'adsorption', desorption: 'desorption' },
     };
   }
@@ -94,6 +97,12 @@ export async function readExcelIsotherm(input: z.infer<typeof excelSource>, sign
     throw new Error('数据行范围无效或超过 4000 行。');
   if (
     s.pressureColumn === s.uptakeColumn ||
+    (s.absolutePressureColumn !== undefined &&
+      [
+        s.pressureColumn,
+        s.uptakeColumn,
+        typeof s.branch === 'string' ? undefined : s.branch.column,
+      ].includes(s.absolutePressureColumn)) ||
     (typeof s.branch !== 'string' &&
       (s.branch.adsorption === s.branch.desorption ||
         [s.pressureColumn, s.uptakeColumn].includes(s.branch.column)))
@@ -138,7 +147,21 @@ export async function readExcelIsotherm(input: z.infer<typeof excelSource>, sign
     const pp0 = number(s.pressureColumn, 'E'),
       uptake = number(s.uptakeColumn, 'F');
     if (pp0 < 0 || pp0 > 1.1 || uptake < 0) throw new Error(`第 ${i} 行数据超出等温线范围。`);
-    rows.push({ row: i, branch, pp0, uptake });
+    const absolute = s.absolutePressureColumn
+      ? sheet.getCell(s.absolutePressureColumn + i).value
+      : null;
+    if (
+      absolute != null &&
+      (typeof absolute !== 'number' || !Number.isFinite(absolute) || absolute < 0)
+    )
+      throw new Error(`第 ${i} 行绝对压力无效。`);
+    rows.push({
+      row: i,
+      branch,
+      pp0,
+      uptake,
+      ...(typeof absolute === 'number' ? { pressureMmHg: absolute } : {}),
+    });
   }
   const measuredBranches = {
     adsorption: rows.filter((r) => r.branch === 'adsorption'),
@@ -156,6 +179,8 @@ export async function readExcelIsotherm(input: z.infer<typeof excelSource>, sign
       lastRow: s.lastRow,
       pressureColumn: s.pressureColumn,
       uptakeColumn: s.uptakeColumn,
+      absolutePressureColumn: s.absolutePressureColumn,
+      branch: s.branch,
       ...provenance,
       workbookProvenance: workbookProvenanceInfo,
     },
@@ -166,10 +191,18 @@ export async function readExcelIsotherm(input: z.infer<typeof excelSource>, sign
       branches: {
         adsorption: measuredBranches.adsorption
           .filter((r) => r.pp0 > 0)
-          .map(({ pp0, uptake }) => ({ pp0, uptake })),
+          .map(({ pp0, uptake, pressureMmHg }) => ({
+            pp0,
+            uptake,
+            ...(pressureMmHg === undefined ? {} : { pressureMmHg }),
+          })),
         desorption: measuredBranches.desorption
           .filter((r) => r.pp0 > 0)
-          .map(({ pp0, uptake }) => ({ pp0, uptake })),
+          .map(({ pp0, uptake, pressureMmHg }) => ({
+            pp0,
+            uptake,
+            ...(pressureMmHg === undefined ? {} : { pressureMmHg }),
+          })),
       },
     },
   };

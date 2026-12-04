@@ -1,5 +1,13 @@
 # SiCOPE 报告分析
 
+`compare` 接收同一源文件和 1–12 项 `trials: [{id, calculations}]`，按请求顺序返回各候选参数、摘要、完整结果及 `trialRef`。同一来源的 `export` 可传一个 `trialRef` 替代 `calculations`，核对内容哈希、来源、分支、单位后直接渲染该次结果。选用哪个区间由分析者说明理由。
+
+`analyze` 和 `export` 支持独立复算 `calculations.langmuir` 和 `calculations.tplot`。Langmuir 用吸附支的绝对压力 p（mmHg）拟合 p/Q 对 p；无绝对压力时须提供经确认的 `saturationMmHg`。默认相对压力窗口 0.05–0.30，允许显式指定。t-Plot 必须指定 `thickness`，支持 `harkins-jura`、`halsey`、`broekhoff-de-boer`、`carbon-black-stsa`；`minThicknessA`、`maxThicknessA` 默认 3.5–5 Å。线性回归至少需要两个不同的有效横坐标；两点即可确定直线，不能据此证明区间线性。分析者需结合点数、区间和方法资料解释选点。t-Plot 的微孔面积只在同次有合格 BET 面积时给出。原报告转排与独立复算的结果应分别解释。
+
+`evidence` 只读取有来源的样品、点数、压力特征、原表及可计算的 BET 回归量，返回空 `artifacts`。诊断、适用性和交付范围由模型结合[分析资料库](../corax/skills/device-automation/references/gas_adsorption_kb/README.md)判断。
+
+原表选点连续性是和实测吸附支的比对结果；参照不足时 `consecutive` 为 `null`。t-Plot 的 BET 面积差使用同次计算得到的正面积，保留 BET 自身的诊断，数值可算不代表科学上应采纳。试算没有任何完成项时只返回各项错误，不签发可用于终稿的 `trialRef`。
+
 普通文档阅读使用 `read_pdf`（页码从 1 开始，可按返回的 next 续读）或 `read_excel`（只给路径列出工作表，指定 sheet 和 range 读取区域）。不依赖模型支持 PDF 或 Excel 附件。
 
 `report` 支持 `source.type: "xlsx"`。本应用导出的带版本描述的点表可直接读回；其他工作簿需要在 `source.mapping` 指定工作表、数据首末行、压力列、吸附量列、分支、气体、温度及单位。例如：`{"sheet":"吸附数据","firstRow":2,"lastRow":50,"pressureColumn":"B","uptakeColumn":"C","branch":"adsorption","gas":"N2","temperatureK":77.3,"uptakeUnit":"cm3(STP)/g"}`。混合分支表使用 `branch: {column, adsorption, desorption}` 指定两种标记。数值列和精度文本冲突时需人工核对。计算默认返回摘要，完整数组保存在 `resultsPath`。

@@ -6,10 +6,16 @@ function startLabel(input: ReportRequest): string {
   const formats = (values: readonly ('pdf' | 'xlsx' | 'csv')[]) =>
     values.map((v) => ({ pdf: 'PDF', xlsx: 'Excel', csv: 'CSV' })[v]).join('、');
   switch (input.action) {
+    case 'evidence':
+      return '读取原报告证据';
+    case 'compare':
+      return `试算 ${input.trials.length} 个候选方案`;
+    case 'plot':
+      return '绘制实测等温线（线性与半对数）';
     case 'inspect':
       return `读取 ${input.source.type.toUpperCase()} 数据概要`;
     case 'analyze':
-      return `计算 ${[input.calculations.bet && 'BET', input.calculations.bjh && 'BJH', input.calculations.nldft && 'NLDFT'].filter(Boolean).join('、')}`;
+      return `计算 ${[input.calculations.bet && 'BET', input.calculations.langmuir && 'Langmuir', input.calculations.tplot && 't-Plot', input.calculations.bjh && 'BJH', input.calculations.nldft && 'NLDFT'].filter(Boolean).join('、')}`;
     case 'export':
       return `生成 ${formats(input.output.formats)} 吸附报告`;
     case 'supplement':
@@ -27,7 +33,7 @@ function startLabel(input: ReportRequest): string {
 
 export default defineTool({
   description:
-    'inspect 读取 SAM、仪器 PDF 或等温线 XLSX 概要；analyze 按 calculations 计算；export 按 output.formats 生成文件，PDF 来源未指定计算时整理原报告；supplement 按 targets 补算 PDF 缺项。自定义工作簿先确认工作表、列、单位及分支。材料、孔形或分支不明确时不要猜测 DFT 核。list_models、inspect_model、list_ads 查询资源，get_points 分页读取 PDF 提取点。',
+    'evidence 读取数据覆盖、原选点和拟合量；compare 按传入的候选方案批算并返回各项证据；inspect 读取文件概要；analyze 按 calculations 计算；export 输出文件，可引用选定试算；supplement 按 targets 补算 PDF 缺项。list_models、inspect_model、list_ads 查询资源，get_points 分页读取 PDF 提取点。',
   inputSchema: reportInput,
   label: { start: startLabel },
   execute: (input, { abortSignal }) => runReport(input, abortSignal),

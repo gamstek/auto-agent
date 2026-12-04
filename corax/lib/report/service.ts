@@ -1,6 +1,11 @@
 import { exportExcel } from './export/excel';
 import { calculateIsotherm } from './index';
 import type { ReportRequest } from './input';
+import { betEvidence } from './evidence';
+import { compareTrials, loadTrial } from './trials';
+import { isothermFeatures } from './isotherm-features';
+import { stpVolumePerMmol } from './isotherm';
+import { plotIsotherm } from './export/isotherm-plot';
 import { loadModel, modelIds, modelInfo } from './sicope/models';
 import { readReport } from './sources/pdf';
 import { loadAdsCatalog } from './sicope/resources';
@@ -17,11 +22,12 @@ async function resultReceipt(
   source: Parameters<typeof saveSamResults>[1],
   results: Parameters<typeof saveSamResults>[2],
   signal?: AbortSignal,
+  persist = true,
 ) {
   const comparison = results.length ? summarizeSamResults(source, results) : undefined;
   const exportErrors: Record<string, string> = {};
   let resultsPath: string | undefined;
-  if (comparison) {
+  if (comparison && persist) {
     signal?.throwIfAborted();
     try {
       resultsPath = (await saveSamResults(getRuntimeConfig().dataDir, source, results, comparison))
@@ -123,6 +129,9 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
       }
       break;
     case 'inspect':
+    case 'evidence':
+    case 'compare':
+    case 'plot':
     case 'export':
     case 'supplement':
       break;
@@ -142,17 +151,76 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
         ? await readSamIsotherm(path, input.source.uptakeUnit)
         : await readExcelIsotherm(input.source, abortSignal);
     const locator = 'locator' in source ? source.locator : undefined;
-    if (input.calculations && locator?.unverifiedUnitPages.length)
+    if (input.action === 'evidence')
+      return JSON.stringify({
+        sourceSha256: source.sha256,
+        sample: source.sample,
+        locator,
+        gas: source.isotherm.gas,
+        temperatureK: source.isotherm.temperatureK,
+        counts: {
+          adsorption: source.measuredBranches.adsorption.length,
+          desorption: source.measuredBranches.desorption.length,
+        },
+        features: isothermFeatures(
+          source.isotherm.branches.adsorption,
+          source.isotherm.branches.desorption,
+          source.isotherm.uptakeUnit,
+          source.isotherm.gas,
+          source.isotherm.temperatureK,
+        ),
+        artifacts: [],
+      });
+    if (input.action === 'plot') {
+      if (locator?.unverifiedUnitPages.length)
+        throw new Error('原始等温线单位未确认，不能绘图判型。');
+      return plotIsotherm(
+        getRuntimeConfig().dataDir,
+        {
+          sample: source.sample,
+          sha256: source.sha256,
+          branches: source.measuredBranches,
+          unit: source.isotherm.uptakeUnit,
+        },
+        abortSignal,
+      );
+    }
+    if (
+      (input.calculations ||
+        input.action === 'compare' ||
+        (input.action === 'export' && input.trialRef)) &&
+      locator?.unverifiedUnitPages.length
+    )
       throw new Error(
         `原文件第 ${locator.unverifiedUnitPages.join('、')} 页的等温线吸附量单位缺失或不受支持，不能复算。`,
       );
     const { branches, ...conditions } = source.isotherm;
-    const results = input.calculations
-      ? await calculateIsotherm(source.isotherm, input.calculations, abortSignal)
-      : [];
+    if (input.action === 'compare')
+      return compareTrials(
+        getRuntimeConfig().dataDir,
+        input.trials,
+        { ...source, kind, locator },
+        abortSignal,
+      );
+    const results =
+      input.action === 'export' && input.trialRef
+        ? await loadTrial(
+            getRuntimeConfig().dataDir,
+            input.trialRef,
+            { ...source, kind, locator },
+            abortSignal,
+          )
+        : input.calculations
+          ? await calculateIsotherm(source.isotherm, input.calculations, abortSignal)
+          : [];
     abortSignal?.throwIfAborted();
     const dataDir = getRuntimeConfig().dataDir;
-    const details = await resultReceipt({ ...source, kind, locator }, results, abortSignal);
+    const details = await resultReceipt(
+      { ...source, kind, locator },
+      results,
+      abortSignal,
+      !(input.action === 'export' && input.trialRef),
+    );
     async function save(format: 'csv', write: () => Promise<string>) {
       abortSignal?.throwIfAborted();
       try {
@@ -276,7 +344,11 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
     throw new Error('PDF 记录的 SAM 文件名与实验不符。');
   if (expectedPort !== undefined && sample.port !== String(expectedPort))
     throw new Error('PDF 记录的分析口与实验不符。');
-  if (input.action !== 'supplement' && unverifiedUnitPages.length && input.calculations) {
+  if (
+    input.action !== 'supplement' &&
+    unverifiedUnitPages.length &&
+    (input.calculations || input.action === 'compare')
+  ) {
     throw new Error(
       `第 ${unverifiedUnitPages.join('、')} 页的等温线吸附量单位缺失或不受支持，不能复算。`,
     );
@@ -286,19 +358,74 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
     branches.adsorption = points.slice(0, adsorptionPointCount);
     branches.desorption = points.slice(adsorptionPointCount);
   }
+  if (input.action === 'evidence')
+    return JSON.stringify({
+      sourceSha256: sha256,
+      sample,
+      branchSource: adsorptionPointCount === undefined ? branchSource : 'user-confirmed',
+      counts: { adsorption: branches.adsorption.length, desorption: branches.desorption.length },
+      unverifiedUnitPages,
+      rejectedRows,
+      reportedErrors: report.reportedErrors,
+      summaryMetrics,
+      sections: report.modelSections,
+      features: isothermFeatures(
+        branches.adsorption,
+        branches.desorption,
+        fitUptakeUnit,
+        sample.gas,
+        sample.temperatureK,
+      ),
+      originalBetTables: report.printed.tables
+        .filter((t) => t.kind === 'bet')
+        .map((t) =>
+          betEvidence(
+            t.rows.map((r) => ({
+              pp0: Number(r[0]),
+              uptake: Number(r[1]) * (t.headers[1].includes('mmol/g') ? stpVolumePerMmol : 1),
+            })),
+            branches.adsorption,
+            t.pages,
+            rejectedRows === 0 && unverifiedUnitPages.length === 0,
+          ),
+        ),
+      artifacts: [],
+    });
+  const pdfSource = {
+    sample: sample.name,
+    sha256,
+    kind: 'PDF' as const,
+    isotherm: { ...sample, branches, uptakeUnit: fitUptakeUnit },
+  };
+  if (input.action === 'compare')
+    return compareTrials(getRuntimeConfig().dataDir, input.trials, pdfSource, abortSignal);
+  if (input.action === 'plot') {
+    if (
+      unverifiedUnitPages.length ||
+      (branchSource === 'unknown' && adsorptionPointCount === undefined)
+    )
+      throw new Error('单位或分支未确认，不能绘图判型。');
+    return plotIsotherm(
+      getRuntimeConfig().dataDir,
+      { sample: sample.name, sha256, branches, unit: fitUptakeUnit },
+      abortSignal,
+    );
+  }
   const plan =
     input.action === 'supplement'
       ? await planSupplement(report, input.targets, input.calculations ?? {}, abortSignal)
       : undefined;
   const options = plan?.options ?? input.calculations ?? {};
   const results =
-    options.bet || options.bjh || options.nldft
-      ? await calculateIsotherm(
-          { ...sample, branches, uptakeUnit: 'cm3(STP)/g' },
-          options,
-          abortSignal,
-        )
-      : [];
+    input.action === 'export' && input.trialRef
+      ? await loadTrial(getRuntimeConfig().dataDir, input.trialRef, pdfSource, abortSignal)
+      : options.bet || options.bjh || options.nldft || options.tplot || options.langmuir
+        ? await calculateIsotherm(
+            { ...sample, branches, uptakeUnit: 'cm3(STP)/g' },
+            options,
+            abortSignal,
+          )
+        : [];
   const branchLabel = adsorptionPointCount === undefined ? branchSource : 'user-confirmed';
   const details = await resultReceipt(
     {
@@ -309,6 +436,7 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
     },
     results,
     abortSignal,
+    !(input.action === 'export' && input.trialRef),
   );
   let supplementPdf: string | undefined;
   let exportError: string | undefined;
@@ -316,6 +444,7 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
     const reflow =
       input.action === 'export' &&
       !input.calculations &&
+      !input.trialRef &&
       (summaryMetrics.length ||
         hkMetrics.length ||
         hkPoints.length ||
@@ -324,7 +453,24 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
       try {
         supplementPdf = await exportSupplementPdf(
           getRuntimeConfig().dataDir,
-          { ...report, branchSource: branchLabel },
+          input.action === 'export' && input.trialRef
+            ? {
+                sample: {
+                  name: sample.name,
+                  gas: sample.gas,
+                  temperatureK: sample.temperatureK,
+                  massG: sample.massG,
+                  completedAt: sample.completedAt,
+                },
+                branches,
+                sha256,
+                branchSource: branchLabel,
+                summaryMetrics: [],
+                uptakeUnit: fitUptakeUnit,
+                measuredRows: points,
+                sourceFormat: 'PDF',
+              }
+            : { ...report, branchSource: branchLabel },
           results,
           abortSignal,
           plan?.plan,
@@ -344,6 +490,10 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
         {
           kind: 'PDF',
           provenance: { origin: 'PDF', originalSha256: sha256, unverifiedUnitPages, rejectedRows },
+          sourcePages:
+            input.action === 'export' && !input.calculations && !input.trialRef
+              ? report.sourcePages
+              : undefined,
           gas: sample.gas,
           temperatureK: sample.temperatureK,
           sample: sample.name,
@@ -353,10 +503,9 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
             ...p,
             branch: ads.has(p) ? 'adsorption' : des.has(p) ? 'desorption' : 'unknown',
           })),
-          metrics: summaryMetrics,
-          printed: report.printed,
-          hkMetrics,
-          hkPoints,
+          ...(input.action === 'export' && input.trialRef
+            ? {}
+            : { metrics: summaryMetrics, printed: report.printed, hkMetrics, hkPoints }),
           notes: [
             `提取精度受原报告印刷位数限制；分支依据：${branchLabel}；排除行数：${rejectedRows}`,
           ],
@@ -372,10 +521,24 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
       supplementPdf,
       exportError,
       workbook,
-      !input.calculations && input.action === 'export' ? '原报告整理版.pdf' : '补充报告.pdf',
+      input.action === 'export' && input.trialRef
+        ? '选定方案.pdf'
+        : !input.calculations && input.action === 'export'
+          ? '原报告整理版.pdf'
+          : '补充报告.pdf',
     ),
     sample,
     reportSha256: sha256,
+    ...(workbook?.reportExcel &&
+      input.action === 'export' &&
+      !input.trialRef &&
+      !input.calculations && {
+        printedTables: report.printed.tables.map(({ title, pages, rows }, i) => ({
+          sheet: `原表${i + 1} ${title}`,
+          pages,
+          rowCount: rows.length,
+        })),
+      }),
     summaryMetrics,
     hkMetrics,
     hkPointCount: hkPoints.length,

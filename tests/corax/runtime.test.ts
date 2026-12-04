@@ -544,12 +544,19 @@ for (const mode of [
         'shelljs',
         'pdfjs-dist',
         'exceljs',
+        '@napi-rs/canvas',
         'saxes',
         'image-size',
       ]) {
         const target = join(project, 'node_modules', name);
         await mkdir(dirname(target), { recursive: true });
-        const dependencyRoot = ['pdfjs-dist', 'exceljs', 'image-size', 'saxes'].includes(name)
+        const dependencyRoot = [
+          'pdfjs-dist',
+          'exceljs',
+          '@napi-rs/canvas',
+          'image-size',
+          'saxes',
+        ].includes(name)
           ? join(root, 'corax')
           : root;
         await symlink(

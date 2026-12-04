@@ -472,6 +472,28 @@ test('offline SAM model comparison persists full distributions and generates a s
         },
       });
       assert.equal(mapped.rows[0].pp0, 0.25);
+      assert.equal(mapped.locator.branch, 'desorption');
+      for (const absolutePressureColumn of ['C', 'D', 'B']) {
+        await assert.rejects(
+          readExcelIsotherm({
+            type: 'xlsx',
+            path: conflict,
+            mapping: {
+              sheet: sheet.name,
+              firstRow: 3,
+              lastRow: 4,
+              pressureColumn: 'C',
+              uptakeColumn: 'D',
+              absolutePressureColumn,
+              branch: { column: 'B', adsorption: 'adsorption', desorption: 'desorption' },
+              gas: 'N2',
+              temperatureK: 77.3,
+              uptakeUnit: 'mmol/g',
+            },
+          }),
+          /列映射/,
+        );
+      }
       assert.equal(mapped.locator.firstRow, 3);
       assert.ok(receipt.artifacts.some((a: { path: string }) => a.path === receipt.reportExcel));
       const fromPdf = JSON.parse(
@@ -534,7 +556,7 @@ test('PDF table measurements and source pages survive Excel export', async () =>
         page: 3,
         lines: [
           '等温线表格报告',
-          '吸附量 (cm³/g STP)',
+          '相对压力 绝对压力 (mmHg) 吸附量 (cm³/g STP) 耗时 饱和压力 (mmHg)',
           '0.05 38 11.251 00:10 760',
           '0.2 152 30.003 00:20 760',
         ],
@@ -555,8 +577,8 @@ test('PDF table measurements and source pages survive Excel export', async () =>
     await book.xlsx.readFile(output.reportExcel);
     const sheet = book.getWorksheet('PDF提取点');
     assert.equal(sheet.rowCount, 3);
-    assert.deepEqual(sheet.getRow(2).values.slice(3), [0.05, 11.251, '0.05', '11.251', 3]);
-    assert.deepEqual(sheet.getRow(3).values.slice(3), [0.2, 30.003, '0.2', '30.003', 3]);
+    assert.deepEqual(sheet.getRow(2).values.slice(3), [0.05, 11.251, '0.05', '11.251', 3, 38]);
+    assert.deepEqual(sheet.getRow(3).values.slice(3), [0.2, 30.003, '0.2', '30.003', 3, 152]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -932,7 +954,7 @@ test('BET suppresses area for a negative monolayer capacity while retaining fit 
     undefined,
     projectRoot,
   );
-  assert.ok('areaM2G' in result);
+  assert.ok(result.model === 'BET' && 'areaM2G' in result);
   assert.equal(result.status, 'invalid');
   assert.equal(result.areaM2G, null);
   assert.ok(result.qm! < 0);
@@ -1025,7 +1047,7 @@ test(
     const fit = results.find((result) => result.model === 'NLDFT');
     const ads = results.find((result) => result.model === 'BJH' && result.branch === 'adsorption');
     const des = results.find((result) => result.model === 'BJH' && result.branch === 'desorption');
-    assert.ok('areaM2G' in bet && fit && 'distribution' in fit);
+    assert.ok(bet.model === 'BET' && 'areaM2G' in bet && fit && 'distribution' in fit);
     assert.ok(
       ads?.model === 'BJH' &&
         'totalAreaM2G' in ads &&

@@ -57,7 +57,12 @@ export async function readSamIsotherm(path: string, uptakeUnit: UptakeUnit) {
     ({ PointType, PP0: pp0, Q: uptake, P, P0, 'Last Time': last }, index) => {
       const branch = PointType === 0 ? 'adsorption' : 'desorption';
       // Keep zero-pressure baseline rows in the raw export, not in positive-pressure fits.
-      if (pp0 > 0) branches[branch].push({ pp0, uptake });
+      if (pp0 > 0)
+        branches[branch].push({
+          pp0,
+          uptake,
+          ...(typeof P === 'number' ? { pressureMmHg: P } : {}),
+        });
       return {
         row: index + 1,
         branch,

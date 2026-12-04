@@ -3,7 +3,11 @@ import { modelIds } from './sicope/models';
 
 const pressure = z.number().min(0).max(1.1);
 const pressureRange = { minPP0: pressure.optional(), maxPP0: pressure.optional() };
-const point = z.object({ pp0: pressure.positive(), uptake: z.number().nonnegative() });
+const point = z.object({
+  pp0: pressure.positive(),
+  uptake: z.number().nonnegative(),
+  pressureMmHg: z.number().nonnegative().optional(),
+});
 export const modelIdSchema = z.enum(modelIds);
 
 export const isothermSchema = z
@@ -34,6 +38,20 @@ export const calculationInputSchema = isothermSchema
   .strip();
 
 export const calculationOptionsSchema = z.object({
+  langmuir: z
+    .strictObject({
+      ...pressureRange,
+      saturationMmHg: z.number().positive().optional(),
+    })
+    .optional(),
+  tplot: z
+    .strictObject({
+      thickness: z.enum(['harkins-jura', 'halsey', 'carbon-black-stsa', 'broekhoff-de-boer']),
+      maxPP0: pressure.optional().describe('已知毛细凝聚开始时，可限制参与拟合的最高相对压力。'),
+      minThicknessA: z.number().positive().optional(),
+      maxThicknessA: z.number().positive().optional(),
+    })
+    .optional(),
   adsId: z.string().trim().min(1).max(100).optional(),
   bet: z
     .object({

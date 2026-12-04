@@ -17,9 +17,10 @@ type WorkbookSource = Partial<
   sample?: string;
   sha256: string;
   unit: string;
-  points: { branch: string; pp0: number; uptake: number; page?: number }[];
+  points: { branch: string; pp0: number; uptake: number; page?: number; pressureMmHg?: number }[];
   metrics?: { label: string; value: number; unit: string; page: number }[];
   notes?: string[];
+  sourcePages?: { page: number; lines: string[] }[];
   supplementNotes?: string[];
 };
 export async function exportExcel(
@@ -86,6 +87,12 @@ export async function exportExcel(
       table.rows.forEach((row, j) => sheet.addRow([...row, table.rowPages[j]]));
     }
     const printed = source.printed;
+    if (source.sourcePages) {
+      const sheet = book.addWorksheet('原页文字');
+      sheet.addRow(['来源页', '提取行', '原文（不含图像）']);
+      for (const { page, lines } of source.sourcePages)
+        lines.forEach((line, i) => sheet.addRow([page, i + 1, line]));
+    }
     if (printed && (printed.formulas.length || printed.dftSettings.length)) {
       const sheet = book.addWorksheet('原报告方法与参数');
       sheet.addRow(['方法', '原文', '来源页']);
@@ -144,9 +151,19 @@ export async function exportExcel(
       'P/P0 精度文本',
       'Q 精度文本',
       '来源页',
+      ...(source.points.some((p) => p.pressureMmHg !== undefined) ? ['绝对压力 (mmHg)'] : []),
     ]);
     for (const [i, p] of source.points.entries())
-      points.addRow([i + 1, p.branch, p.pp0, p.uptake, String(p.pp0), String(p.uptake), p.page]);
+      points.addRow([
+        i + 1,
+        p.branch,
+        p.pp0,
+        p.uptake,
+        String(p.pp0),
+        String(p.uptake),
+        p.page,
+        ...(p.pressureMmHg === undefined ? [] : [p.pressureMmHg]),
+      ]);
     if (results.length) {
       const fits = book.addWorksheet('计算结果');
       fits.addRow([
@@ -177,7 +194,51 @@ export async function exportExcel(
           fits.addRow([r.model, 'modelId' in r ? r.modelId : null, r.branch, r.error]);
           continue;
         }
-        if (r.model === 'NLDFT') {
+        if (r.model === 'Langmuir' || r.model === 't-Plot') {
+          fits.addRow([
+            r.model,
+            null,
+            r.branch,
+            r.warnings.length ? '见模型说明' : '已计算',
+            r.fitPointCount,
+            null,
+            null,
+            r.model === 'Langmuir' ? r.areaM2G : null,
+            null,
+          ]);
+          const s = book.addWorksheet(`${r.model} 复算`);
+          s.addRows([
+            ['拟合项目', '数值'],
+            ['斜率', r.slope],
+            ['截距', r.intercept],
+            ['R²', r.rSquared],
+            [
+              '采用区间',
+              `${r.selectedWindow.join(' – ')} ${r.model === 'Langmuir' ? 'P/P0' : 'Å'}`,
+            ],
+            ...(r.model === 'Langmuir'
+              ? [
+                  ['Qm (cm³ STP/g)', r.qm],
+                  ['b (1/mmHg)', r.bPerMmHg],
+                  ['面积 (m²/g)', r.areaM2G],
+                ]
+              : [
+                  ['厚度曲线', r.thickness],
+                  ['外表面积 (m²/g)', r.externalAreaM2G],
+                  ['微孔体积 (cm³/g)', r.microporeVolumeCm3G],
+                  ['微孔面积 (m²/g)', r.microporeAreaM2G],
+                ]),
+            ...r.warnings.map((w) => ['说明', w]),
+            [],
+            [
+              'P/P0',
+              r.model === 'Langmuir' ? 'p (mmHg)' : 't (Å)',
+              r.model === 'Langmuir' ? 'p/Q (mmHg·g/cm³ STP)' : 'Q (cm³ STP/g)',
+              '拟合值',
+            ],
+            ...r.fitRows.map((p) => [p.pp0, p.x, p.y, p.fitted]),
+          ]);
+        } else if (r.model === 'NLDFT') {
           fits.addRow([
             r.model,
             r.kernel.modelId,

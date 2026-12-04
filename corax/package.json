@@ -1,6 +1,6 @@
 {
   "name": "auto-agent",
-  "version": "2.0.0-beta.10",
+  "version": "2.0.0-beta.11",
   "private": true,
   "type": "module",
   "files": [
@@ -42,6 +42,7 @@
     "@auto-agent/sam-files": "workspace:*",
     "@coraxjs/core": "0.1.1",
     "@modelcontextprotocol/sdk": "catalog:",
+    "@napi-rs/canvas": "0.1.100",
     "ai": "7.0.137",
     "exceljs": "4.4.0",
     "image-size": "2.0.2",

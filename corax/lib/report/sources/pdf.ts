@@ -1,10 +1,10 @@
 import { readPdfPages } from '../../documents/pdf';
 import { stpVolumePerMmol, type Branch, type Point } from '../isotherm';
 import { readPrintedTables } from './printed-tables';
+import { pressureUnits } from './pressure-units';
 
 export type ReportPoint = Point & {
-  pressureMmHg: number;
-  saturationMmHg: number;
+  saturationMmHg?: number;
   elapsed: string;
   page: number;
 };
@@ -17,7 +17,7 @@ type ModelSection = {
 
 export async function readReport(path: string, signal?: AbortSignal) {
   const { pages, sha256 } = await readPdfPages(path, signal);
-  return { ...parseReportPages(pages), sha256 };
+  return { ...parseReportPages(pages), sourcePages: pages, sha256 };
 }
 
 const numeric = '[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?';
@@ -113,7 +113,9 @@ export function parseReportPages(pages: SectionPage[]) {
   for (const { lines, page } of pages) {
     if (!lines.some((line) => /等温线表格报告/.test(line))) continue;
     const firstRow = lines.findIndex((line) => tableRow.test(line));
-    const scale = uptakeUnitScale(lines.slice(0, firstRow < 0 ? lines.length : firstRow));
+    const headers = lines.slice(0, firstRow < 0 ? lines.length : firstRow);
+    const scale = uptakeUnitScale(headers);
+    const { pScale, p0Scale } = pressureUnits(headers);
     if (firstRow >= 0 && scale === null) unverifiedUnitPages.push(page);
     for (const line of lines) {
       const row = tableRow.exec(line);
@@ -129,17 +131,20 @@ export function parseReportPages(pages: SectionPage[]) {
         values[0] <= 0 ||
         values[1] <= 0 ||
         values[3] <= 0 ||
-        Math.abs(values[0] - values[1] / values[3]) > Math.max(3e-7, 3e-6 * values[0])
+        (pScale &&
+          p0Scale &&
+          Math.abs(values[0] - (values[1] * pScale) / (values[3] * p0Scale)) >
+            Math.max(3e-7, 3e-6 * values[0]))
       ) {
         rejectedRows++;
         continue;
       }
       points.push({
         pp0: values[0],
-        pressureMmHg: values[1],
+        ...(pScale && { pressureMmHg: values[1] * pScale }),
         uptake: values[2] * scale,
         elapsed,
-        saturationMmHg: values[3],
+        ...(p0Scale && { saturationMmHg: values[3] * p0Scale }),
         page,
       });
     }
@@ -186,6 +191,14 @@ export function parseReportPages(pages: SectionPage[]) {
           : Math.round((Number(temperatureC) + 273.15) * 1000) / 1000,
     },
     summaryMetrics,
+    reportedErrors: pages.flatMap(({ page, lines }) =>
+      lines.flatMap((line) => {
+        const match = /(?:错误码|报错码|错误代码|error\s*code)\s*[:：=]?\s*\b(600\d{2})\b/i.exec(
+          line,
+        );
+        return match ? [{ page, code: match[1] }] : [];
+      }),
+    ),
     printed: readPrintedTables(pages),
     hkMetrics,
     hkPoints,

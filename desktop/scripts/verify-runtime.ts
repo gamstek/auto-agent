@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { hostRuntimeDirectory } from 'auto-agent/host-runtime';
 import { verifyNldftAssets } from 'auto-agent/nldft-models';
@@ -9,24 +9,29 @@ import { verifyCoraxRuntime } from './corax-runtime';
 
 /** Read the shipped entry point so renaming a linked guide needs no build-script edit. */
 export async function verifySkillReferences(directory: string) {
-  const markdown = await readFile(join(directory, 'SKILL.md'), 'utf8');
-  const targets = new Set<string>();
-  for (const match of markdown.matchAll(
-    /\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(?:\s+["'][^\n]*?["'])?\s*\)/g,
-  )) {
-    const href = match[1] ?? match[2];
-    if (/^(?:[a-z][\w+.-]*:|\/\/|#)/i.test(href)) continue;
-    const file = decodeURIComponent(href.split(/[?#]/)[0]);
-    if (!file) continue;
-    const local = relative(directory, resolve(directory, file));
-    assert.ok(
-      local !== '..' && !local.startsWith(`..${sep}`) && !isAbsolute(local),
-      `Skill reference outside package: ${href}`,
-    );
-    targets.add(local);
+  const visited = new Set<string>();
+  async function visit(filePath: string) {
+    if (visited.has(filePath)) return;
+    visited.add(filePath);
+    const markdown = await readFile(filePath, 'utf8');
+    for (const match of markdown.matchAll(
+      /\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(?:\s+["'][^\n]*?["'])?\s*\)/g,
+    )) {
+      const href = match[1] ?? match[2];
+      if (/^(?:[a-z][\w+.-]*:|\/\/|#)/i.test(href)) continue;
+      const file = decodeURIComponent(href.split(/[?#]/)[0]);
+      if (!file) continue;
+      const target = resolve(dirname(filePath), file);
+      const local = relative(directory, target);
+      assert.ok(
+        local !== '..' && !local.startsWith(`..${sep}`) && !isAbsolute(local),
+        `Skill reference outside package: ${href}`,
+      );
+      assert.ok((await stat(target)).isFile(), `Missing skill reference: ${target}`);
+      if (target.endsWith('.md')) await visit(target);
+    }
   }
-  for (const target of targets)
-    assert.ok((await stat(join(directory, target))).isFile(), `Missing skill reference: ${target}`);
+  await visit(resolve(directory, 'SKILL.md'));
 }
 
 /** The same acceptance checks run on the staged tree and the extracted installer. */

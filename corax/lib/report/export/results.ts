@@ -2,7 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { Isotherm } from '../isotherm';
-type ResultSource = {
+export type ResultSource = {
   sample?: string;
   sha256: string;
   isotherm: Isotherm;
@@ -41,6 +41,31 @@ export function summarizeSamResults(
         converged: r.converged,
         totalPoreVolumeCm3G: r.totalPoreVolumeCm3G,
         poreBands: r.poreBands,
+      };
+    if (r.model === 'Langmuir')
+      return {
+        model: r.model,
+        branch: r.branch,
+        fitPointCount: r.fitPointCount,
+        areaM2G: r.areaM2G,
+        selectedWindow: r.selectedWindow,
+        qm: r.qm,
+        bPerMmHg: r.bPerMmHg,
+        rSquared: r.rSquared,
+        warnings: r.warnings,
+      };
+    if (r.model === 't-Plot')
+      return {
+        model: r.model,
+        branch: r.branch,
+        fitPointCount: r.fitPointCount,
+        thickness: r.thickness,
+        selectedWindow: r.selectedWindow,
+        externalAreaM2G: r.externalAreaM2G,
+        microporeVolumeCm3G: r.microporeVolumeCm3G,
+        microporeAreaM2G: r.microporeAreaM2G,
+        rSquared: r.rSquared,
+        warnings: r.warnings,
       };
     return r.model === 'BET'
       ? {
