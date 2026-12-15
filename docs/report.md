@@ -1,8 +1,19 @@
 # SiCOPE 报告分析
 
+## 推荐依据
+
+模型依据实测点和资料给出推荐时，`cite` 可只读校验 `recommendations`，也可直接在导出时传 `output.recommendations`。每项含 `decision`、`basis` 和 `sources: [{file,line,quote}]`。`line` 从 1 起算，`quote` 是随包知识库该行的连续正文。程序按首次引用编号并去重；适用性、样品定位和解释由模型负责。正文引用与末尾清单共用同一份回执。资料更新后应重新取证，不能沿用旧行号。
+
+Excel 的概要、等温线表和线性/对数图参照实验报告组织，图由实测点绘制；额外保留精度点表和来源定位。纯转表的原页文字会略去设备标识与路径。样例的工作表名称和模型组合不决定新报告计算哪些项目。
+
+一期只从已有 SiCOPE PDF 或包含等温线的 XLSX 报告出报告。SAM 仅可查看概要。报告点的吸附量已由仪器计算，不能再次应用仪器原始剂量与自由空间校正。
+
 `compare` 接收同一源文件和 1–12 项 `trials: [{id, calculations}]`，按请求顺序返回各候选参数、摘要、完整结果及 `trialRef`。同一来源的 `export` 可传一个 `trialRef` 替代 `calculations`，核对内容哈希、来源、分支、单位后直接渲染该次结果。选用哪个区间由分析者说明理由。
 
-`analyze` 和 `export` 支持独立复算 `calculations.langmuir` 和 `calculations.tplot`。Langmuir 用吸附支的绝对压力 p（mmHg）拟合 p/Q 对 p；无绝对压力时须提供经确认的 `saturationMmHg`。默认相对压力窗口 0.05–0.30，允许显式指定。t-Plot 必须指定 `thickness`，支持 `harkins-jura`、`halsey`、`broekhoff-de-boer`、`carbon-black-stsa`；`minThicknessA`、`maxThicknessA` 默认 3.5–5 Å。线性回归至少需要两个不同的有效横坐标；两点即可确定直线，不能据此证明区间线性。分析者需结合点数、区间和方法资料解释选点。t-Plot 的微孔面积只在同次有合格 BET 面积时给出。原报告转排与独立复算的结果应分别解释。
+`analyze` 和 `export` 支持独立复算。BET、Langmuir 和 t-Plot 分别可传 `useReportPoints: true`，从 PDF 原表（t-Plot 只取标记行）匹配实测吸附支；匹配失败不套默认值。范围按六位小数闭区间比较，回归使用原点。两点能确定直线，但不足以证明区间线性。
+
+- Langmuir 以绝对压力 Pc（mmHg）拟合 Pc/Q 对 Pc。默认 `minPressureMmHg: 0.001`、`maxPressureMmHg: 760`。若指定 `minPP0` 或 `maxPP0`，改用相对压力筛选。无绝对压力时须提供经确认的 `saturationMmHg`。
+- t-Plot 指定 `thickness`：`type-1`、`harkins-jura`、`halsey`、`broekhoff-de-boer` 或 `carbon-black-stsa`。软件回退范围为 P/P0 0.01–0.999、厚度 0–100 Å。按实报设置 `minThicknessA`、`maxThicknessA` 和压力区间或使用原表标记。多点按软件迭代加权。`areaCorrection` 为面积校正因子，`totalArea` 可用同次 `bet`（默认）、`langmuir` 或已确认的总面积（m²/g）。
 
 `evidence` 只读取有来源的样品、点数、压力特征、原表及可计算的 BET 回归量，返回空 `artifacts`。诊断、适用性和交付范围由模型结合[分析资料库](../corax/skills/device-automation/references/gas_adsorption_kb/README.md)判断。
 
@@ -17,8 +28,8 @@
 ```json
 {
   "action": "export",
-  "source": { "type": "sam", "path": "E:/实验/样品.SAM", "uptakeUnit": "cm3(STP)/g" },
-  "calculations": { "nldft": [{ "modelId": "model001" }] },
+  "source": { "type": "pdf", "path": "E:/实验/样品报告.pdf" },
+  "calculations": { "bet": { "useReportPoints": true }, "langmuir": { "useReportPoints": true } },
   "output": { "formats": ["pdf", "xlsx"] }
 }
 ```
@@ -27,20 +38,24 @@
 - `supplement` 以 `targets` 决定补算项目，`calculations` 可以只指定 `adsId`。模型参数和 BJH 分支必须与目标对应。实际生成的文件见 `artifacts`，失败原因按格式列在 `exportErrors` 中；单个输出失败不会丢弃其余产物。
 - 普通 BET 默认按 0.045–0.31 拟合，记录实际点数、C、R²、BETSI 开关和一致性提示。两点拟合即使 R² 为 1 也不作为可靠性证据。单层容量不为有限正值时结果为 `invalid`，面积返回 `null`，仍保留诊断。用户可指定区间和吸附质分子横截面积；默认横截面积来自所选 `.ADS`。
 - `bet: { "betsi": {} }` 启用 BETSI 智能选点。默认至少 5 点、R² ≥ 0.995、实测单层压力与理论值相差不超过 20%；可覆盖 `minPoints`、`minRSquared`、`maxPressureErrorPercent` 及搜索压力范围。实现沿用 BETSI 的窗口判据与排序，实测单层压力采用线性插值；算法标识为 `betsi-linear-v1`。未找到合格窗口时返回原因，不降级到普通拟合。
-- `bjh: [{ "branch": "adsorption" }, { "branch": "desorption" }]` 分别计算吸附支和脱附支。默认压力范围 0.1–0.995、孔径 1.7–300 nm、Harkins–Jura 厚度及 standard 修正；可选 Halsey、KJS 或覆盖压力、孔径和已确认的 Kelvin 系数。计算使用 `.ADS` 液体体积换算及分支系数；G12 氮气约 77 K 的缺省 Kelvin 系数会明确标记。脱附支没有足够的实测点时拒绝计算；有数据时按 G12 处理共享转折点。
+- BJH `branch` 分吸附和脱附。`rangeMode: "query"` 按开发说明同时筛选压力和孔宽，默认 0.1–0.995、1.7–300 nm；`adjacent` 对应桌面版本的跨界分箱，按孔宽保留邻点，按平均孔宽输出；`all` 为全范围。未指定模式时，显式压力使用 query，否则使用本地参考报告验证过的 adjacent。累计默认从大到小，可传 `cumulative: "ascending"`。只对 P/P0 < 0.9998 的点建表，脱附共享最后一个合格吸附点。支持标准及 KJS 修正。
 - `list_ads` 列出内置 G12 吸附质物性。默认只在气体和标称温度可唯一匹配时选择；候选不唯一或未标温度时须指定已确认的 `adsId`。计算结果记录物性文件标识和哈希。
 - NLDFT 按 `modelId` 选择内置核，例如 `nldft: [{ "modelId": "model001" }]`。模型必须同时在 G12 的 `RepCalcModel.xml` 中注册并有内置 `.mod`，部署和加载时校验 SHA-256。根据模型头校验气体、温度和指定分支；材料和孔形由用户需求或已确认条件确定。
 - 不明确的 PDF 分支需要用户确认后指定 `adsorptionPointCount`。程序保留实测行序，不从图上补点。等温线吸附量统一为 cm³(STP)/g；明确标为 mmol/g 的数据按 22.414 换算，单位缺失或不受支持时报告页码并停止复算。
-- PDF 来源可在 `source` 中指定 `expectedSamName`、`expectedPort`、`adsorptionPointCount`。未请求计算时，PDF 导出整理已识别的原报告数据：保留仪器单位、耗时、原始 BET 表、t-Plot 选点及 BJH 分箱。原页号用于溯源，整理版不保证复刻所有原始图页。补算用 `supplement`。`output.language` 指定 PDF 语言，默认中文；原始表头和方程保留来源表述。`csv` 仅适用于 SAM。
+- PDF 来源可在 `source` 中指定 `expectedSamName`、`expectedPort`、`adsorptionPointCount`。未请求计算时，PDF 导出整理已识别的原报告数据：保留仪器单位、耗时、原始 BET 表、t-Plot 选点及 BJH 分箱。原页号用于溯源，整理版不保证复刻所有原始图页。指定复算时不附带原报告旧表；补算用 `supplement`。`output.language` 指定 PDF 语言，默认中文；原始表头和方程保留来源表述。
 
 ## NLDFT 运算与可比性
 
-`opt` 指按模型压力网格自动选点；它不表示已复现仪器完整的最优 λ 策略。`opt-ls` 只按残差与粗糙度的最小二乘拐点选择 λ，不包含厂家组合选择中的样条 L 曲线候选。与仪器核验时请分别核对网格、λ 和数据来源。OPT 分段孔容使用样条在各分界处的累计孔容之差。
+`opt` 指按模型压力网格选点。复算时传入报告印出的正则化参数 `lambda`（物理值，不是事件里的对数）。未固定时在 log10 λ = −3 到 3 间隔 0.5 扫描，追加配置值 `scanLambda`（缺省 0.2）后去重。按 λ 降序求解，再按升序计算最小二乘与平滑 L 曲线的曲率峰。`scan` 记录两个候选和最终对数值。重新扫描不能证明与原参数相同。
 
-三种经过仪器导出对照的氮气碳孔核 model001/002/003 默认 `pointSelection: "opt"`：在实测范围内按各核压力网格做修正 Akima 插值，以对数孔宽三次样条和非负约束拟合。未指定 λ 时扫描正则化参数，按残差与粗糙度曲线的最小二乘拐点选取；实际网格、λ 和选择方法随结果返回。`pointSelection: "measured"` 使用独立的离散实测点反演，其 λ 尺度不同。其他核默认保留离散方法。`converged` 为假时结果只供诊断。`SICOPE_MODEL_REFERENCE_DIR` 可指定包含三种参考 PDF 的目录来运行逐分箱及拟合曲线回归。
+15 种内置核的单线反演默认 `pointSelection: "opt"`：在实测范围内按各核压力网格做修正 Akima 插值，以对数孔宽三次样条和非负约束拟合。`gridStart: "gas"`（默认）取气体孔宽下界（氮气 3、氩气 2.95、二氧化碳 3.23 Å），`"kernel"` 取开发说明中的核首列。两者会产生不同的矩阵，复现时要注明。`pointSelection: "measured"` 使用独立的离散实测点反演，其 λ 尺度不同。`converged` 为假时结果只供诊断。
 
-输出包括每个孔宽 bin 的孔容和累计孔容（cm³/g）、实测和重建吸附量（cm³(STP)/g）、残差、RMSE、λ、核文件哈希及方法标识。收敛时返回 `poreBands`，默认按 1、2、5、10、20、100 nm 分段，可传 `poreWidthEdgesNm`；左端点包含、右端点不含，最后一段包含余量。此版本采用离散 NNLS；SiCOPE 的样条反演、插值和 λ 的尺度不同，同名参数不保证逐项数值等同。SiCOPE 校验应使用同一份等温线和核，并对照重建曲线和累计孔容。
+输出包括累计孔容（cm³/g）、实验与重建吸附量（cm³(STP)/g）、残差、RMSE、λ、核文件哈希及方法标识。OPT 的实验量是插值到核网格的 Q，累计量保留样条结果，另算的分箱增量以非负且总量守恒为约束。`poreBands` 默认按 1、2、5、10、20、100 nm 分段，可传 `poreWidthEdgesNm`。
 
 ## 验证
+
+`node --import tsx --test tests/node/g12-consistency.test.ts tests/node/linear-models.test.ts` 无需安装厂家软件。参考值由本地 G12 `NLDFT.cpp`（SHA-256 前缀 `ff7ee82c2f94`）、`MathUtils.cpp`（`593e2a4bf554`）、交接说明中的 M1 插值和本机 Climber 的 SVD / NNLS DLL（`feea42f82dfc` / `70ce9591c235`）以及 `BaseCalc.cpp`（`28fcabac42c0`）独立计算。合成数据覆盖 15 核、两种网格起点和 5 种 BJH 膜厚曲线。混合核按几何切换列，Q101/Q102 分别按单一狭缝/圆柱验证。这里只核对运算，不说明样品适合该核。对照不需要把厂家源码或 DLL 放进项目。
+
+`SICOPE_MODEL_REFERENCE_DIR` 指向含 Halsey、Harkins 和 Broekhoff 三份 SiCOPE 导出报告的目录，可对照氮气碳孔核 model001/002/003 的固定和自动 λ、分布和拟合数据。`SICOPE_REGRESSION_PDF` 指定含 10 个 BET 点和 34 个 Langmuir 点的参考报告，检查复算与导出。
 
 `node --import tsx --test tests/node/report.test.ts` 运行合成回归和内置模型校验。设置 `SICOPE_REPORT_FIXTURE` 为 `1-空气_微孔_Port1_20261113174333.PDF` 的绝对路径、`SICOPE_PC_FIXTURE` 为 `江苏青昀_PC-C_快速介孔_Port4_20261106095046.PDF` 的绝对路径，可一并验证真实报告的普通 BET、BETSI、BJH、缺项补算、NLDFT 分段和 PDF 导出。

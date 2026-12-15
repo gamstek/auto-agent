@@ -1,6 +1,82 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fitLangmuir, fitTPlot, filmAngstrom } from '../../corax/lib/report/solvers/linear-models';
+import { fitBet, singlePointBet } from '../../corax/lib/report/solvers/bet';
+import { fitBjh } from '../../corax/lib/report/solvers/bjh';
+
+test('G12 report examples: BET uses the raw transform after six-place range selection', () => {
+  const a = { pp0: 0.1, uptake: 10 / 1.71 },
+    b = { pp0: 0.2, uptake: 10 / 1.12 };
+  const result = fitBet([a, b]);
+  assert.ok(Math.abs(result.areaM2G! - 43.52578) < 0.00001);
+  assert.ok(Math.abs(result.c! - 10) < 1e-10);
+  assert.equal(result.areaErrorM2G, 0);
+  const boundary = fitBet([
+    { pp0: 0.0449996, uptake: 4 },
+    a,
+    { pp0: 0.3, uptake: 0 },
+    { pp0: 0.3100006, uptake: 22 },
+  ]);
+  assert.deepEqual(
+    boundary.selected.map((p) => p.pp0),
+    [0.0449996, 0.1, 0.3],
+  );
+  assert.equal(
+    singlePointBet(
+      [
+        { ...a, targetPP0: 0.3 },
+        { pp0: 0.3, uptake: 8 },
+        { ...b, targetPP0: 0.3 },
+      ],
+      0.162,
+    )?.measuredPP0,
+    0.2,
+  );
+});
+
+test('Langmuir filters in mmHg rather than relative pressure and keeps the original precision', () => {
+  const p = [0.0009996, 20, 150, 760, 760.000001].map((pressureMmHg) => ({
+    pressureMmHg,
+    pp0: pressureMmHg / 780,
+    uptake: (100 * pressureMmHg) / (pressureMmHg + 10),
+  }));
+  const fit = fitLangmuir(p, {}, 0.162);
+  assert.deepEqual(
+    fit.fitRows.map((p) => p.x),
+    [0.0009996, 20, 150, 760],
+  );
+  assert.ok(Math.abs(fit.qm - 100) < 1e-8);
+  assert.equal(fit.windowUnit, 'mmHg');
+});
+
+test('BJH query filters endpoints by pore width before computing a step', () => {
+  const p = [0.994, 0.9, 0.8, 0.7, 0.6].map((pp0, i) => ({ pp0, uptake: 200 - 20 * i }));
+  const fit = fitBjh(
+    p,
+    { branch: 'adsorption', rangeMode: 'query', maxDiameterNm: 30 },
+    0.0015468,
+    0.953,
+  );
+  assert.equal(fit.fitPointCount, 4);
+  assert.equal(fit.distribution[0].highPP0, 0.9);
+  assert.equal(fit.distribution.length, 3);
+});
+
+test('t-Plot reweights a nonlinear segment and divides external area by the correction factor', () => {
+  const points = [10, 12, 20, 16, 18, 20].map((uptake, i) => ({
+    pp0: 10 ** (0.034 - 13.99 / (3.5 + i * 0.25) ** 2),
+    uptake,
+  }));
+  const fit = fitTPlot(points, { thickness: 'harkins-jura', areaCorrection: 0.5 }, 0.0015468, 300);
+  assert.equal(fit.iterations, 2);
+  assert.ok(Math.abs(fit.slope - 5.898525828138933) < 1e-10);
+  assert.ok(Math.abs(fit.intercept + 7.902422927568043) < 1e-10);
+  assert.ok(Math.abs(fit.correlation - 0.9469848545900811) < 1e-10);
+  assert.ok(Math.abs(fit.interceptError - 3.2329346655049234) < 1e-10);
+  assert.ok(Math.abs(fit.slopeError - 0.7189781183393714) < 1e-10);
+  assert.ok(Math.abs(fit.externalAreaM2G - 182.4768) < 0.01);
+  assert.equal(fit.microporeAreaM2G, 300 - fit.externalAreaM2G);
+});
 
 test('Langmuir uses the requested interval', () => {
   const points = [0.05, 0.08, 0.1, 0.12, 0.15, 0.18, 0.2, 0.24, 0.28].map((pp0) => {
@@ -56,13 +132,11 @@ test('t-Plot uses only the selected thickness window and derives physical units'
     pp0,
     uptake: 10 * filmAngstrom(pp0, 'harkins-jura') + 80,
   }));
-  const r = fitTPlot(points, { thickness: 'harkins-jura' }, 0.0015468, 1000);
+  const range = { thickness: 'harkins-jura' as const, minThicknessA: 3.5, maxThicknessA: 5 };
+  const r = fitTPlot(points, range, 0.0015468, 1000);
   assert.ok(r.fitRows.every((p) => p.x >= 3.5 && p.x <= 5));
   assert.ok(Math.abs(r.externalAreaM2G - 154.68) < 1e-8);
   assert.ok(Math.abs(r.microporeVolumeCm3G! - 0.123744) < 1e-10);
   assert.ok(Math.abs(r.microporeAreaM2G! - 845.32) < 1e-8);
-  assert.throws(
-    () => fitTPlot(points.slice(0, 2), { thickness: 'harkins-jura' }, 0.0015468),
-    /有效横坐标/,
-  );
+  assert.throws(() => fitTPlot(points.slice(0, 2), range, 0.0015468), /有效横坐标/);
 });

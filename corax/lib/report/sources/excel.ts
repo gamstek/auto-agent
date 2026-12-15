@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import { openWorkbook, excelRange } from '../../documents/excel';
 import { isothermSchema } from '../contracts';
-import { reportFormatId, workbookProvenance, type WorkbookProvenance } from '../workbook-format';
+import {
+  displaySheet,
+  firstDisplayRow,
+  reportFormatId,
+  workbookProvenance,
+  type WorkbookProvenance,
+} from '../workbook-format';
 
 const column = z.string().regex(/^[A-Z]{1,3}$/);
 const mapping = z.strictObject({
@@ -29,6 +35,7 @@ export const excelSource = z.strictObject({
 export async function readExcelIsotherm(input: z.infer<typeof excelSource>, signal?: AbortSignal) {
   const { workbook, sha256 } = await openWorkbook(input.path, signal);
   const metadata = workbook.getWorksheet('_report');
+  const display = workbook.getWorksheet(displaySheet);
   let spec = input.mapping,
     precise = false,
     sample: string | undefined;
@@ -46,21 +53,15 @@ export async function readExcelIsotherm(input: z.infer<typeof excelSource>, sign
     const binding = z
       .object({ sheet: z.string(), count: z.number().int().nonnegative() })
       .parse(JSON.parse(String(metadata.getCell('A2').value)));
+    // Both generated views represent the same experiment even when the caller
+    // selects a subset or different columns. Independent sheets stay independent.
     if (
       !spec ||
-      (spec.sheet === binding.sheet &&
-        spec.pressureColumn === 'C' &&
-        spec.uptakeColumn === 'D' &&
-        spec.firstRow >= 2 &&
-        spec.lastRow <= binding.count + 1)
+      spec.sheet === binding.sheet ||
+      spec.sheet === displaySheet ||
+      /^原表\d+ 等温线表格报告$/.test(spec.sheet)
     )
       provenance = workbookProvenanceInfo;
-    else if (spec.sheet === binding.sheet)
-      provenance = {
-        ...provenance,
-        unverifiedUnitPages: workbookProvenanceInfo.unverifiedUnitPages,
-        rejectedRows: workbookProvenanceInfo.rejectedRows,
-      };
   } else if (String(metadata?.getCell('A1').value ?? '').startsWith('auto-agent/isotherm-'))
     throw new Error('工作簿版本不支持，请从原文件重新导出。');
   if (!spec) {
@@ -77,6 +78,17 @@ export async function readExcelIsotherm(input: z.infer<typeof excelSource>, sign
       count: z.number().int().min(1).max(4000),
     });
     const m = schema.parse(JSON.parse(raw));
+    if (
+      (metadata.getCell('A4').value === displaySheet && !display) ||
+      (display &&
+        (display.rowCount !== m.count + firstDisplayRow - 1 ||
+          display.getCell('A6').value !== '相对压力 (P/P0)' ||
+          display.getCell('C6').value !== `吸附量 (${m.uptakeUnit})` ||
+          display.getCell('F6').value !== '分支' ||
+          display.getCell('D2').value !== m.gas ||
+          display.getCell('D3').value !== m.temperatureK))
+    )
+      throw new Error('等温线展示表结构、单位或实验条件已变化，请核对后显式指定 mapping。');
     sample = m.sample;
     precise = true;
     spec = {
@@ -155,6 +167,24 @@ export async function readExcelIsotherm(input: z.infer<typeof excelSource>, sign
       (typeof absolute !== 'number' || !Number.isFinite(absolute) || absolute < 0)
     )
       throw new Error(`第 ${i} 行绝对压力无效。`);
+    if (precise && display) {
+      const row = i - 2 + firstDisplayRow;
+      for (const [col, value] of [
+        ['A', pp0],
+        ['B', absolute],
+        ['C', uptake],
+        ['F', branch],
+      ] as const) {
+        const shown = display.getCell(col + row).value;
+        if (
+          shown !== value &&
+          !(typeof value === 'number' && shown === Number(value.toPrecision(15)))
+        )
+          throw new Error(
+            `等温线展示表与精度点表冲突：${displaySheet}!${col}${row}。请核对并用 mapping 指明采用的表和列。`,
+          );
+      }
+    }
     rows.push({
       row: i,
       branch,

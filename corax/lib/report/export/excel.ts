@@ -4,8 +4,11 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { calculateIsotherm } from '../calculate';
 import { fitUptakeUnit } from '../isotherm';
-import { reportFormatId, type WorkbookProvenance } from '../workbook-format';
+import { displaySheet, reportFormatId, type WorkbookProvenance } from '../workbook-format';
 import type { readReport } from '../sources/pdf';
+import type { CitationReport } from '../citations';
+import { drawIsotherm } from './isotherm-plot';
+import type { Worksheet } from 'exceljs';
 
 type WorkbookSource = Partial<
   Pick<Awaited<ReturnType<typeof readReport>>, 'hkMetrics' | 'hkPoints' | 'printed'>
@@ -15,9 +18,20 @@ type WorkbookSource = Partial<
   temperatureK?: number;
   provenance?: WorkbookProvenance;
   sample?: string;
+  massG?: number;
+  completedAt?: string;
+  citations?: CitationReport;
   sha256: string;
   unit: string;
-  points: { branch: string; pp0: number; uptake: number; page?: number; pressureMmHg?: number }[];
+  points: {
+    branch: string;
+    pp0: number;
+    uptake: number;
+    page?: number;
+    pressureMmHg?: number;
+    elapsed?: string;
+    saturationMmHg?: number;
+  }[];
   metrics?: { label: string; value: number; unit: string; page: number }[];
   notes?: string[];
   sourcePages?: { page: number; lines: string[] }[];
@@ -47,15 +61,79 @@ export async function exportExcel(
       };
     const { Workbook }: typeof import('exceljs') = createRequire(import.meta.url)('exceljs');
     const book = new Workbook();
-    const summary = book.addWorksheet('报告概要');
+    const summary = book.addWorksheet('概要报告');
+    function heading(sheet: Worksheet, label: string) {
+      sheet.mergeCells('A1:E1');
+      sheet.getCell('A1').value = label;
+      sheet.getRow(1).height = 30;
+      sheet.addRows([
+        ['样品名称', source.sample, '吸附质', source.gas],
+        ['样品质量 (g)', source.massG, '测试温度 (K)', source.temperatureK],
+        ['完成时间', source.completedAt],
+        [],
+      ]);
+    }
+    heading(summary, '概要报告');
+    if (source.citations) {
+      summary.addRow(['模型与参数建议', '适用依据', '引用']);
+      for (const item of source.citations.conclusions) {
+        const row = summary.addRow([item.decision, item.basis, item.markers]);
+        row.alignment = { vertical: 'top', wrapText: true };
+        row.height = Math.min(
+          400,
+          20 * Math.max(2, Math.ceil(item.decision.length / 15), Math.ceil(item.basis.length / 30)),
+        );
+      }
+    }
+    if (results.length) {
+      summary.addRow(['本次复算', '数值', '单位', '方法 / 分支']);
+      for (const r of results) {
+        if (r.error !== undefined) {
+          summary.addRow([r.model, r.error]);
+          continue;
+        }
+        if (r.model === 'BET' || r.model === 'Langmuir')
+          summary.addRow([`${r.model} 比表面积`, r.areaM2G, 'm²/g', r.branch]);
+        else if (r.model === 't-Plot')
+          summary.addRows([
+            ['外表面积', r.externalAreaM2G, 'm²/g', r.model],
+            ['微孔面积', r.microporeAreaM2G, 'm²/g', r.model],
+            ['微孔体积', r.microporeVolumeCm3G, 'cm³/g', r.model],
+          ]);
+        else {
+          const label = r.model === 'NLDFT' ? `${r.kernel.modelId} / ${r.branch}` : r.branch;
+          summary.addRow([`${r.model} 累计孔容`, r.totalPoreVolumeCm3G, 'cm³/g', label]);
+          if ('externalSurfaceCoefficient' in r && r.externalSurfaceCoefficient !== null)
+            summary.addRow(['外表面系数（不计孔容）', r.externalSurfaceCoefficient, null, label]);
+          if ('totalAreaM2G' in r)
+            summary.addRow([`${r.model} 累计面积`, r.totalAreaM2G, 'm²/g', label]);
+          if (r.model === 'NLDFT' && !r.converged) summary.addRow([label, '未收敛，仅供诊断']);
+        }
+      }
+    }
     const provenance = source.provenance ?? {
       origin: source.kind,
       originalSha256: source.sha256,
       unverifiedUnitPages: [],
       rejectedRows: 0,
     };
+    if (source.metrics?.length) {
+      for (const unit of new Set(source.metrics.map((m) => m.unit))) {
+        summary.addRow([]);
+        summary.addRow([
+          (
+            { 'm²/g': '表面积', 'cm³/g': '孔体积', Å: '孔径', nm: '孔径' } as Record<string, string>
+          )[unit] ?? '原报告项目',
+          '原值',
+          '单位',
+          '来源页',
+        ]);
+        for (const m of source.metrics.filter((m) => m.unit === unit))
+          summary.addRow([m.label, m.value, m.unit, m.page]);
+      }
+    }
     summary.addRows([
-      ['样品', source.sample ?? '未记录'],
+      [],
       ['数据来源', source.kind],
       ['SHA-256', source.sha256],
       ['最初数据来源', provenance.origin],
@@ -70,14 +148,63 @@ export async function exportExcel(
       ...(source.notes ?? []).map((note) => ['说明', note]),
       ...(source.supplementNotes ?? []).map((note) => ['补算说明', note]),
     ]);
-    if (source.metrics?.length)
-      summary.addRows([
-        [],
-        ['原报告项目', '数值', '单位', '页码'],
-        ...source.metrics.map((m) => [m.label, m.value, m.unit, m.page]),
-      ]);
+    if (source.points.length) {
+      const data = book.addWorksheet(displaySheet);
+      heading(data, data.name);
+      data.addRow([
+        '相对压力 (P/P0)',
+        '绝对压力 (mmHg)',
+        `吸附量 (${source.unit})`,
+        '耗时 (h:min)',
+        '饱和压力 (mmHg)',
+        '分支',
+        '来源页',
+      ]).font = { bold: true };
+      for (const p of source.points)
+        data.addRow([
+          p.pp0,
+          p.pressureMmHg,
+          p.uptake,
+          p.elapsed,
+          p.saturationMmHg,
+          p.branch,
+          p.page,
+        ]);
+      for (const [col, format] of [
+        [1, '0.000000000'],
+        [2, '0.000000'],
+        [3, '0.0000'],
+        [5, '0.000000'],
+      ] as const)
+        data.getColumn(col).numFmt = format;
+      const branches = {
+        adsorption: source.points.filter((p) => p.branch === 'adsorption'),
+        desorption: source.points.filter((p) => p.branch === 'desorption'),
+      };
+      if (
+        !provenance.unverifiedUnitPages.length &&
+        branches.adsorption.length + branches.desorption.length === source.points.length &&
+        source.points.every((p) => p.uptake >= 0) &&
+        new Set(source.points.filter((p) => p.pp0 > 0).map((p) => p.pp0)).size >= 2
+      ) {
+        for (const scale of ['linear', 'log'] as const) {
+          signal?.throwIfAborted();
+          const image = await drawIsotherm(
+            { sample: source.sample, unit: source.unit, branches, sha256: source.sha256 },
+            scale,
+          );
+          const graph = book.addWorksheet(scale === 'linear' ? '等温线线性图' : '等温线对数图');
+          heading(graph, graph.name);
+          graph.addImage(book.addImage({ extension: 'png', base64: image.toString('base64') }), {
+            tl: { col: 0, row: 5 },
+            ext: { width: 740, height: 660 },
+          });
+        }
+      }
+    }
     const points = book.addWorksheet(
       source.kind === 'SAM' ? '实测等温线' : source.kind === 'PDF' ? 'PDF提取点' : '导入等温线',
+      { state: 'hidden' },
     );
     for (const [i, table] of (source.printed?.tables ?? []).entries()) {
       const sheet = book.addWorksheet(`原表${i + 1} ${table.title}`);
@@ -89,9 +216,31 @@ export async function exportExcel(
     const printed = source.printed;
     if (source.sourcePages) {
       const sheet = book.addWorksheet('原页文字');
-      sheet.addRow(['来源页', '提取行', '原文（不含图像）']);
-      for (const { page, lines } of source.sourcePages)
-        lines.forEach((line, i) => sheet.addRow([page, i + 1, line]));
+      sheet.addRow(['来源页', '提取行', '原文（已省略设备标识和路径）']);
+      for (const { page, lines } of source.sourcePages) {
+        let pathContinuation = false;
+        lines.forEach((line, i) => {
+          if (/文件路径|[A-Z]:[\\/]/i.test(line)) {
+            pathContinuation = !/\.sam\b/i.test(line);
+            return;
+          }
+          if (pathContinuation) {
+            if (/\.sam\b/i.test(line)) {
+              pathContinuation = false;
+              return;
+            }
+            if (!/开始时间|测试气体|样品质量|报告时间|完成时间/.test(line)) return;
+            pathContinuation = false;
+          }
+          if (
+            /SiCOPE|Climber|CIQTEK|Feel the world|序列号|分析口|设备型号|仪器型号|\.sam\b/i.test(
+              line,
+            )
+          )
+            return;
+          sheet.addRow([page, i + 1, line]);
+        });
+      }
     }
     if (printed && (printed.formulas.length || printed.dftSettings.length)) {
       const sheet = book.addWorksheet('原报告方法与参数');
@@ -102,6 +251,7 @@ export async function exportExcel(
     {
       const meta = book.addWorksheet('_report', { state: 'hidden' });
       meta.getCell('A1').value = reportFormatId;
+      if (source.points.length) meta.getCell('A4').value = displaySheet;
       meta.getCell('A3').value = JSON.stringify(provenance);
       meta.getCell('A2').value = JSON.stringify({
         sheet: points.name,
@@ -176,6 +326,12 @@ export async function exportExcel(
         'λ',
         '比表面积 (m²/g)',
         '总孔容 (cm³/g)',
+        '面积标准误 (m²/g)',
+        'R',
+        'BJH 累积面积 (m²/g)',
+        '单点 BET 面积 (m²/g)',
+        '单点实测 P/P0',
+        '单点选取方式',
       ]);
       const dist = results.some((r) => r.model === 'NLDFT' && !r.error)
         ? book.addWorksheet('DFT孔径分布')
@@ -205,16 +361,21 @@ export async function exportExcel(
             null,
             r.model === 'Langmuir' ? r.areaM2G : null,
             null,
+            r.model === 'Langmuir' ? r.areaErrorM2G : null,
+            r.correlation,
           ]);
           const s = book.addWorksheet(`${r.model} 复算`);
           s.addRows([
             ['拟合项目', '数值'],
             ['斜率', r.slope],
             ['截距', r.intercept],
+            ['斜率标准误', r.slopeError],
+            ['截距标准误', r.interceptError],
+            ['R', r.correlation],
             ['R²', r.rSquared],
             [
               '采用区间',
-              `${r.selectedWindow.join(' – ')} ${r.model === 'Langmuir' ? 'P/P0' : 'Å'}`,
+              `${r.selectedWindow.join(' – ')} ${r.model === 'Langmuir' ? r.windowUnit : 'Å'}`,
             ],
             ...(r.model === 'Langmuir'
               ? [
@@ -224,6 +385,7 @@ export async function exportExcel(
                 ]
               : [
                   ['厚度曲线', r.thickness],
+                  ['面积校正因子', r.areaCorrection],
                   ['外表面积 (m²/g)', r.externalAreaM2G],
                   ['微孔体积 (cm³/g)', r.microporeVolumeCm3G],
                   ['微孔面积 (m²/g)', r.microporeAreaM2G],
@@ -271,14 +433,39 @@ export async function exportExcel(
             null,
             r.model === 'BET' ? r.areaM2G : null,
             r.model === 'BJH' ? r.totalPoreVolumeCm3G : null,
+            r.model === 'BET' ? r.areaErrorM2G : null,
+            r.model === 'BET' ? r.correlation : null,
+            r.model === 'BJH' ? r.totalAreaM2G : null,
+            r.model === 'BET' ? r.singlePoint?.areaM2G : null,
+            r.model === 'BET' ? r.singlePoint?.measuredPP0 : null,
+            r.model === 'BET' ? r.singlePoint?.selection : null,
           ]);
       }
     }
+    if (source.citations) {
+      const refs = book.addWorksheet('证据来源');
+      refs.addRow(['编号', '文件', '章节', '行号', '原句']);
+      source.citations.references.forEach((r, i) => {
+        const row = refs.addRow([`[${i + 1}]`, r.file, r.section, r.line, r.quote]);
+        row.height = Math.max(75, 20 * Math.ceil(r.quote.length / 30));
+        row.alignment = { vertical: 'top', wrapText: true };
+      });
+    }
     for (const sheet of book.worksheets) {
+      if (sheet.state === 'hidden') continue;
       sheet.views = [{ state: 'frozen', ySplit: 1 }];
-      sheet.getRow(1).font = { bold: true };
+      sheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 13 };
+      sheet.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF214565' } };
+      sheet.pageSetup = { paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
       sheet.columns.forEach((col, i) => {
-        col.width = sheet === summary && i === 1 ? 70 : 24;
+        col.width =
+          sheet === summary
+            ? ([42, 75, 22, 28, 16][i] ?? 24)
+            : sheet.name === '证据来源'
+              ? [10, 40, 42, 10, 76][i]
+              : sheet.name === '原页文字' && i === 2
+                ? 115
+                : 24;
       });
     }
     const bytes = await book.xlsx.writeBuffer();

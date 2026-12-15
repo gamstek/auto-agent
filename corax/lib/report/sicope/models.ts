@@ -60,8 +60,12 @@ export function modelInfo({
   configuration,
   configurationSha256,
   widths,
+  poreColumnCount,
   pressures,
+  geometry,
+  geometryCodes,
 }: Awaited<ReturnType<typeof loadModel>>) {
+  const externalSurfaceColumn = poreColumnCount < widths.length;
   return {
     modelId,
     label,
@@ -69,10 +73,17 @@ export function modelInfo({
     temperatureK,
     branch,
     sha256,
-    configuration,
+    configuration: { ...configuration, geometry, xmlGeometry: configuration.geometry },
+    geometryCode: geometry === 'Complex' ? 3 : geometry === 'Cylinder' ? 1 : 0,
+    geometryTransitions:
+      geometryCodes?.flatMap((factor, i) =>
+        i === 0 || factor !== geometryCodes[i - 1] ? [{ fromAngstrom: widths[i], factor }] : [],
+      ) ?? [],
+    externalSurfaceColumn,
     configurationSha256,
-    binCount: widths.length,
-    poreWidthRangeAngstrom: [widths[0], widths.at(-1)],
+    binCount: poreColumnCount,
+    responseColumnCount: widths.length,
+    poreWidthRangeAngstrom: [widths[0], widths.at(externalSurfaceColumn ? -2 : -1)],
     pressureRange: [pressures[0], pressures.at(-1)],
   };
 }

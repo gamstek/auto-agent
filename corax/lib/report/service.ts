@@ -1,4 +1,5 @@
 import { exportExcel } from './export/excel';
+import { resolveCitations } from './citations';
 import { calculateIsotherm } from './index';
 import type { ReportRequest } from './input';
 import { betEvidence } from './evidence';
@@ -7,12 +8,12 @@ import { isothermFeatures } from './isotherm-features';
 import { stpVolumePerMmol } from './isotherm';
 import { plotIsotherm } from './export/isotherm-plot';
 import { loadModel, modelIds, modelInfo } from './sicope/models';
-import { readReport } from './sources/pdf';
+import { confirmBranchSplit, readReport } from './sources/pdf';
 import { loadAdsCatalog } from './sicope/resources';
 import { getRuntimeConfig } from '../config';
 import { planSupplement } from './supplement';
 import { exportSupplementPdf, tryPdfExport } from './export/pdf';
-import { readSamIsotherm, exportSamPoints } from './sources/sam';
+import { readSamIsotherm } from './sources/sam';
 import { saveSamResults, summarizeSamResults } from './export/results';
 import { fitUptakeUnit } from './isotherm';
 import { readExcelIsotherm } from './sources/excel';
@@ -53,13 +54,11 @@ function deliveryReceipt(
   pdfError: string | undefined,
   book: Awaited<ReturnType<typeof exportExcel>> | undefined,
   pdfLabel: string,
-  csv?: string,
 ) {
   return {
     ...details,
     reportPdf: pdf,
     reportExcel: book?.reportExcel,
-    pointsCsv: csv,
     exportErrors: {
       ...details.exportErrors,
       ...(pdfError && { pdf: pdfError }),
@@ -70,13 +69,26 @@ function deliveryReceipt(
         ? [{ path: book.reportExcel, kind: 'file', label: '吸附报告.xlsx' }]
         : []),
       ...(pdf ? [{ path: pdf, kind: 'file', label: pdfLabel }] : []),
-      ...(csv ? [{ path: csv, kind: 'file', label: '等温线原始明细.csv' }] : []),
       ...details.artifacts,
     ],
   };
 }
 export async function runReport(request: ReportRequest, abortSignal?: AbortSignal) {
   switch (request.action) {
+    case 'cite': {
+      const { conclusions, references } = await resolveCitations(request.recommendations);
+      const bibliography = references
+        .map(
+          ({ file, line, section, quote }, i) =>
+            `[${i + 1}] ${file} · ${section} · L${line}：“${quote}”`,
+        )
+        .join('\n');
+      return JSON.stringify({
+        conclusions,
+        bibliography: `## 证据来源\n${bibliography}`,
+        artifacts: [],
+      });
+    }
     case 'list_ads':
       return JSON.stringify(await loadAdsCatalog());
     case 'inspect_model':
@@ -143,14 +155,38 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
     output: 'output' in request ? request.output : undefined,
     calculations: 'calculations' in request ? request.calculations : undefined,
   };
-  if (input.source.type === 'sam' || input.source.type === 'xlsx') {
-    const { path } = input.source;
-    const kind = input.source.type === 'sam' ? 'SAM' : 'XLSX';
-    const source =
-      input.source.type === 'sam'
-        ? await readSamIsotherm(path, input.source.uptakeUnit)
-        : await readExcelIsotherm(input.source, abortSignal);
-    const locator = 'locator' in source ? source.locator : undefined;
+  const citations = input.output?.recommendations
+    ? await resolveCitations(input.output.recommendations)
+    : undefined;
+  if (input.source.type === 'sam') {
+    if (input.action !== 'inspect')
+      throw new Error('SAM 仅支持查看概要。生成报告请提供原始 PDF 或 Excel 报告。');
+    const { sample, sampleMetadata, sha256, rows, measuredBranches, isotherm } =
+      await readSamIsotherm(input.source.path, input.source.uptakeUnit);
+    return JSON.stringify({
+      sample,
+      sampleMetadata: {
+        massG: sampleMetadata.massG,
+        portRaw: sampleMetadata.port,
+        completedAt: sampleMetadata.completedAt,
+      },
+      sourceSha256: sha256,
+      sourceKind: 'SAM',
+      gas: isotherm.gas,
+      temperatureK: isotherm.temperatureK,
+      uptakeUnit: isotherm.uptakeUnit,
+      pointCount: rows.length,
+      adsorptionCount: measuredBranches.adsorption.length,
+      desorptionCount: measuredBranches.desorption.length,
+      artifacts: [],
+    });
+  }
+  if (input.source.type === 'xlsx') {
+    const kind = 'XLSX' as const;
+    const source = await readExcelIsotherm(input.source, abortSignal);
+    const { locator } = source;
+    if (locator.origin === 'SAM' && input.action !== 'inspect')
+      throw new Error('此点表来自 SAM。请提供原始 PDF 或 Excel 报告。');
     if (input.action === 'evidence')
       return JSON.stringify({
         sourceSha256: source.sha256,
@@ -215,26 +251,14 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
           : [];
     abortSignal?.throwIfAborted();
     const dataDir = getRuntimeConfig().dataDir;
+    if (input.action === 'export' && results.length && results.every((r) => r.error !== undefined))
+      throw new Error(results.map((r) => r.error).join('；'));
     const details = await resultReceipt(
       { ...source, kind, locator },
       results,
       abortSignal,
       !(input.action === 'export' && input.trialRef),
     );
-    async function save(format: 'csv', write: () => Promise<string>) {
-      abortSignal?.throwIfAborted();
-      try {
-        return await write();
-      } catch (error) {
-        abortSignal?.throwIfAborted();
-        details.exportErrors[format] =
-          error instanceof Error ? error.message : `${format} 导出失败`;
-      }
-    }
-    const csv =
-      input.output?.formats.includes('csv') && !('locator' in source)
-        ? await save('csv', () => exportSamPoints(dataDir, source))
-        : undefined;
     const { pdf, exportError } = input.output?.formats.includes('pdf')
       ? await tryPdfExport(
           () =>
@@ -244,20 +268,22 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
                 sample: {
                   name: source.sample,
                   ...source.sampleMetadata,
-                  sam: kind === 'SAM' ? path : undefined,
                   gas: conditions.gas,
                   temperatureK: conditions.temperatureK,
                 },
                 branches: source.measuredBranches,
-                measuredRows: source.rows,
+                measuredRows: [
+                  ...source.measuredBranches.adsorption,
+                  ...source.measuredBranches.desorption,
+                ],
                 sha256: source.sha256,
-                branchSource: kind === 'SAM' ? 'SAM PointType' : 'Excel mapping',
+                branchSource: 'Excel mapping',
+                citations,
                 sheetLocator: locator
                   ? `${locator.sheet} (${locator.firstRow}:${locator.lastRow}; ${locator.origin})`
                   : undefined,
                 summaryMetrics: [],
                 uptakeUnit: conditions.uptakeUnit,
-                instrument: kind === 'SAM' ? 'SiCOPE' : undefined,
               },
               results,
               abortSignal,
@@ -273,6 +299,7 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
           {
             kind,
             gas: conditions.gas,
+            citations,
             temperatureK: conditions.temperatureK,
             provenance: locator
               ? {
@@ -292,20 +319,11 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
         )
       : undefined;
     return JSON.stringify({
-      ...deliveryReceipt(details, pdf, exportError, workbook, '等温线分析报告.pdf', csv),
+      ...deliveryReceipt(details, pdf, exportError, workbook, '等温线分析报告.pdf'),
       sample: source.sample,
-      ...(kind === 'SAM' ? { samSha256: source.sha256 } : {}),
-      ...(!('locator' in source)
-        ? {
-            sampleMetadata: {
-              massG: source.sampleMetadata.massG,
-              portRaw: source.sampleMetadata.port,
-              completedAt: source.sampleMetadata.completedAt,
-            },
-          }
-        : {}),
       sourceSha256: source.sha256,
       sourceKind: kind,
+      citations,
       locator,
       ...conditions,
       sourceUptakeUnit: conditions.uptakeUnit,
@@ -347,17 +365,28 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
   if (
     input.action !== 'supplement' &&
     unverifiedUnitPages.length &&
-    (input.calculations || input.action === 'compare')
+    (input.calculations ||
+      input.action === 'compare' ||
+      (input.action === 'export' && input.trialRef))
   ) {
     throw new Error(
       `第 ${unverifiedUnitPages.join('、')} 页的等温线吸附量单位缺失或不受支持，不能复算。`,
     );
   }
   if (adsorptionPointCount !== undefined) {
-    if (adsorptionPointCount > points.length) throw new Error('吸附点数超过等温线数据点总数。');
-    branches.adsorption = points.slice(0, adsorptionPointCount);
-    branches.desorption = points.slice(adsorptionPointCount);
+    confirmBranchSplit(report, adsorptionPointCount);
   }
+  const selectionCounts = Object.fromEntries(
+    (['bet', 'langmuir', 'tplot'] as const).map((method) => [
+      method,
+      branches.adsorption.filter((p) => p.reportUse?.[method] !== undefined).length,
+    ]),
+  );
+  const originalSettings = {
+    selectionCounts,
+    formulas: report.printed.formulas,
+    dftSettings: report.printed.dftSettings,
+  };
   if (input.action === 'evidence')
     return JSON.stringify({
       sourceSha256: sha256,
@@ -367,6 +396,7 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
       unverifiedUnitPages,
       rejectedRows,
       reportedErrors: report.reportedErrors,
+      originalSettings,
       summaryMetrics,
       sections: report.modelSections,
       features: isothermFeatures(
@@ -427,6 +457,9 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
           )
         : [];
   const branchLabel = adsorptionPointCount === undefined ? branchSource : 'user-confirmed';
+  const recalculated = input.action === 'export' && !!(input.trialRef || input.calculations);
+  if (recalculated && !results.some((r) => r.error === undefined))
+    throw new Error(results.map((r) => r.error).join('；') || '没有完成的复算项目。');
   const details = await resultReceipt(
     {
       sample: sample.name,
@@ -453,7 +486,7 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
       try {
         supplementPdf = await exportSupplementPdf(
           getRuntimeConfig().dataDir,
-          input.action === 'export' && input.trialRef
+          recalculated
             ? {
                 sample: {
                   name: sample.name,
@@ -469,8 +502,9 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
                 uptakeUnit: fitUptakeUnit,
                 measuredRows: points,
                 sourceFormat: 'PDF',
+                citations,
               }
-            : { ...report, branchSource: branchLabel },
+            : { ...report, branchSource: branchLabel, citations },
           results,
           abortSignal,
           plan?.plan,
@@ -490,6 +524,9 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
         {
           kind: 'PDF',
           provenance: { origin: 'PDF', originalSha256: sha256, unverifiedUnitPages, rejectedRows },
+          citations,
+          massG: sample.massG,
+          completedAt: sample.completedAt,
           sourcePages:
             input.action === 'export' && !input.calculations && !input.trialRef
               ? report.sourcePages
@@ -503,7 +540,7 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
             ...p,
             branch: ads.has(p) ? 'adsorption' : des.has(p) ? 'desorption' : 'unknown',
           })),
-          ...(input.action === 'export' && input.trialRef
+          ...(recalculated
             ? {}
             : { metrics: summaryMetrics, printed: report.printed, hkMetrics, hkPoints }),
           notes: [
@@ -521,14 +558,16 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
       supplementPdf,
       exportError,
       workbook,
-      input.action === 'export' && input.trialRef
-        ? '选定方案.pdf'
+      recalculated
+        ? '复算报告.pdf'
         : !input.calculations && input.action === 'export'
           ? '原报告整理版.pdf'
           : '补充报告.pdf',
     ),
     sample,
     reportSha256: sha256,
+    originalSettings,
+    citations,
     ...(workbook?.reportExcel &&
       input.action === 'export' &&
       !input.trialRef &&

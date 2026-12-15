@@ -24,7 +24,7 @@ export async function compareTrials(
     try {
       const results = await calculateIsotherm(source.isotherm, trial.calculations, signal);
       signal?.throwIfAborted();
-      const payload = JSON.stringify({ schema: 1, source: identity(source), ...trial, results });
+      const payload = JSON.stringify({ schema: 3, source: identity(source), ...trial, results });
       const comparison = summarizeSamResults(source, results);
       if (!results.some((r) => r.error === undefined)) {
         candidates.push({ ...trial, comparison, error: '此候选没有已完成的计算。' });
@@ -64,7 +64,8 @@ export async function loadTrial(
   });
   if (hash(bytes) !== ref) throw new Error('试算文件发生变化，请核对来源。');
   const saved = JSON.parse(bytes);
-  if (saved.schema !== 1 || saved.source !== identity(source) || !Array.isArray(saved.results))
+  if (saved.schema !== 3) throw new Error('试算算法版本已变化，请重新试算。');
+  if (saved.source !== identity(source) || !Array.isArray(saved.results))
     throw new Error('试算与当前源文件、分支或单位不一致。');
   if (!saved.results.some((r: Results[number]) => r.error === undefined))
     throw new Error('此试算没有已完成的计算。');

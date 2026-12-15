@@ -2,6 +2,7 @@ import { kernelResponse, type Kernel } from '../sicope/kernel';
 import type { Point } from '../isotherm';
 import { setImmediate } from 'node:timers/promises';
 import { fitSplineGrid } from './spline-grid';
+import { inReportRange } from './report-range';
 
 export const nldftMethod = 'g12-kernel-discrete-nnls-v1';
 
@@ -57,15 +58,29 @@ export async function fitNldft(
     minPP0?: number;
     maxPP0?: number;
     lambda?: number;
+    scanLambda?: number;
+    gridStart?: 'gas' | 'kernel';
     pointSelection?: 'measured' | 'opt';
     poreWidthEdgesNm?: number[];
     signal?: AbortSignal;
   } = {},
 ) {
-  const min = Math.max(options.minPP0 ?? 0, kernel.pressures[0]);
-  const max = Math.min(options.maxPP0 ?? 1, kernel.pressures.at(-1)!);
-  const sourcePoints = points.filter(
-    ({ pp0, uptake }) => pp0 >= min && pp0 <= max && uptake >= 0 && Number.isFinite(uptake),
+  if (
+    options.scanLambda !== undefined &&
+    (options.lambda !== undefined || options.pointSelection !== 'opt')
+  )
+    throw new Error('追加扫描参数仅适用于未固定 λ 的 OPT。');
+  if (options.gridStart && options.pointSelection !== 'opt')
+    throw new Error('孔宽网格起点仅适用于 OPT。');
+  const selectedPoints = points.filter(
+    (p) =>
+      p.pp0 > 0 &&
+      p.uptake > 0 &&
+      Number.isFinite(p.uptake) &&
+      inReportRange(p.pp0, options.minPP0 ?? 0, options.maxPP0 ?? 1),
+  );
+  const sourcePoints = selectedPoints.filter(
+    (p) => p.pp0 >= kernel.pressures[0] && p.pp0 <= kernel.pressures.at(-1)!,
   );
   if (
     new Set(sourcePoints.map((point) => point.pp0)).size < 3 ||
@@ -74,11 +89,12 @@ export async function fitNldft(
     throw new Error('模型核与实测数据的重叠区间须有至少三个不同压力点和正吸附量。');
   }
   if (options.pointSelection === 'opt') {
-    const selected = points.filter(
-      (p) => p.pp0 >= (options.minPP0 ?? 0) && p.pp0 <= (options.maxPP0 ?? 1) && p.uptake > 0,
-    );
+    const selected = selectedPoints;
+    if (options.lambda === 0) throw new Error('OPT 要求正的 λ，不能将 log10(λ) 直接作为 λ。');
     if (selected.length < 3) throw new Error('OPT 选点至少需要三个有效实测点。');
-    const grid = resampleGrid(selected, kernel.pressures, min, max);
+    // Explicit desorption fits run from high to low, unlike G12 adsorption.
+    const descending = selected.every((p, i) => !i || p.pp0 < selected[i - 1].pp0);
+    const grid = resampleGrid(descending ? [...selected].reverse() : selected, kernel.pressures);
     if (grid.length < 3) throw new Error('实测区间内不足三个核压力网格点。');
     const fit = await fitSplineGrid(
       kernel,
@@ -87,6 +103,8 @@ export async function fitNldft(
       options.lambda,
       options.signal,
       options.poreWidthEdgesNm,
+      options.scanLambda,
+      options.gridStart,
     );
     return {
       ...fit,
@@ -115,7 +133,7 @@ export async function fitNldft(
   }
   // Smooth the discrete bin contributions within a geometry, not across geometry boundaries.
   const neighbors = kernel.widths
-    .slice(1)
+    .slice(1, kernel.poreColumnCount)
     .flatMap((_, j) => (kernel.geometryCodes?.[j] !== kernel.geometryCodes?.[j + 1] ? [] : [j]));
   const lambdas =
     options.lambda === undefined ? [0.0001, 0.001, 0.01, 0.1, 1, 10] : [options.lambda];
@@ -171,7 +189,10 @@ export async function fitNldft(
     sourcePointCount: points.length,
     omittedPoints: points.length - sourcePoints.length,
     rmse: selected.rmse,
-    distribution: kernel.widths.map((widthAngstrom, j) => ({
+    // Keep the external surface response in Ax, outside the physical bins.
+    externalSurfaceCoefficient:
+      kernel.poreColumnCount < n ? selected.current[kernel.poreColumnCount] : null,
+    distribution: kernel.widths.slice(0, kernel.poreColumnCount).map((widthAngstrom, j) => ({
       widthAngstrom,
       ...(kernel.geometryCodes && { geometryCode: kernel.geometryCodes[j] }),
       poreVolumeCm3G: selected.current[j],
@@ -188,29 +209,30 @@ export async function fitNldft(
 
 // Interpolate only inside bracketing measurements. Segment weights use the
 // measured pressure coordinate, not the regularization parameter or bin width.
-function resampleGrid(points: Point[], grid: number[], min: number, max: number) {
-  const sorted = [...points].sort((a, b) => a.pp0 - b.pp0);
-  if (sorted.some((p, i) => i > 0 && p.pp0 === sorted[i - 1].pp0))
+function resampleGrid(points: Point[], grid: number[]) {
+  // Keep instrument acquisition order, including low-pressure reversals.
+  if (points.some((p, i) => i > 0 && p.pp0 === points[i - 1].pp0))
     throw new Error('自动网格选点需要可区分的实测相对压力。');
-  const s = sorted.slice(1).map((b, i) => (b.uptake - sorted[i].uptake) / (b.pp0 - sorted[i].pp0));
+  const s = points.slice(1).map((b, i) => (b.uptake - points[i].uptake) / (b.pp0 - points[i].pp0));
   const a = s[0],
     b = s[1],
     c = s.at(-2)!,
     d = s.at(-1)!;
   const slopes = [3 * a - 2 * b, 2 * a - b, ...s, 2 * d - c, 3 * d - 2 * c];
   const weight = (a: number, b: number) => Math.abs(a - b) + Math.abs(a + b) / 2;
-  const deriv = sorted.map((_, i) => {
+  const deriv = points.map((_, i) => {
     const l = weight(slopes[i], slopes[i + 1]),
       r = weight(slopes[i + 2], slopes[i + 3]);
     return l + r ? (r * slopes[i + 1] + l * slopes[i + 2]) / (l + r) : 0;
   });
-  let j = 0;
   return grid
-    .filter((p) => p >= min && p <= max && p >= sorted[0].pp0 && p <= sorted.at(-1)!.pp0)
-    .map((pp0) => {
-      while (j + 2 < sorted.length && sorted[j + 1].pp0 < pp0) j++;
-      const a = sorted[j],
-        b = sorted[j + 1],
+    .flatMap((pp0) => {
+      const j = points.findIndex(
+        (p, i) => p.pp0 <= pp0 && i + 1 < points.length && pp0 <= points[i + 1].pp0,
+      );
+      if (j < 0) return [];
+      const a = points[j],
+        b = points[j + 1],
         dx = b.pp0 - a.pp0,
         t = (pp0 - a.pp0) / dx,
         u = 1 - t;

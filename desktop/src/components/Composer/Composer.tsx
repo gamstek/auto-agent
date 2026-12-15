@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -7,7 +8,8 @@ import {
   type RefObject,
   type ReactNode,
 } from 'react';
-import { ArrowUp, ChevronsDown, LoaderCircle, Square } from 'lucide-react';
+import { ArrowUp, ChevronsDown, LoaderCircle, Mic, Square } from 'lucide-react';
+import { desktop, errorText, native } from '../../bridge';
 import type { ChatInputAction } from '../../lib/chat-inputs';
 import './Composer.css';
 
@@ -45,6 +47,40 @@ export function Composer({
   autoFocus?: boolean;
 }) {
   const textareaId = useId();
+  const [dictationError, setDictationError] = useState('');
+  const [startingDictation, setStartingDictation] = useState(false);
+  const dictationLock = useRef(false);
+  const dictationTimer = useRef<number | undefined>(undefined);
+  const dictationStatus = useId();
+  useEffect(() => () => window.clearTimeout(dictationTimer.current), []);
+  useEffect(() => {
+    if (!dictationError) return;
+    const clear = window.setTimeout(() => setDictationError(''), 5000);
+    return () => window.clearTimeout(clear);
+  }, [dictationError]);
+  async function dictate() {
+    const area = inputRef.current;
+    if (!area || area.disabled || dictationLock.current) return;
+    area.focus();
+    if (document.activeElement !== area || !document.hasFocus()) {
+      setDictationError('请先点击消息输入框，再试一次。');
+      return;
+    }
+    dictationLock.current = true;
+    setStartingDictation(true);
+    setDictationError('');
+    try {
+      await native('start_dictation');
+    } catch (error) {
+      if (inputRef.current === area) setDictationError(errorText(error));
+    } finally {
+      if (area.isConnected)
+        dictationTimer.current = window.setTimeout(() => {
+          dictationLock.current = false;
+          setStartingDictation(false);
+        }, 800);
+    }
+  }
   const [requestAction, setRequestAction] = useState<ChatInputAction | null>(null);
   const questionAction = waitingForInput && renderRequestCard ? requestAction : null;
   const track = useRef<HTMLDivElement>(null);
@@ -136,11 +172,19 @@ export function Composer({
               waitingForInput ? '请在上方卡片中回答或批准调用' : '询问量仔，或描述你的测样需求…'
             }
             aria-label="输入消息"
-            onChange={(event) => onInput(event.target.value)}
+            onChange={(event) => {
+              setDictationError('');
+              onInput(event.target.value);
+            }}
             onInput={resize}
             onScroll={syncScroll}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              if (
+                event.key === 'Enter' &&
+                !event.shiftKey &&
+                !event.nativeEvent.isComposing &&
+                event.nativeEvent.keyCode !== 229
+              ) {
                 event.preventDefault();
                 onSend();
               }
@@ -222,6 +266,19 @@ export function Composer({
         <div className="composer-footer">
           <div className="composer-policy">{approvalControl}</div>
           <div className="composer-actions">
+            {desktop && /Windows/i.test(navigator.userAgent) && (
+              <button
+                type="button"
+                className="send-button stop"
+                aria-label="语音输入"
+                title="Windows 语音输入（Win + H）"
+                aria-describedby={dictationError ? dictationStatus : undefined}
+                disabled={waitingForInput || startingDictation}
+                onClick={dictate}
+              >
+                <Mic size={17} />
+              </button>
+            )}
             {questionAction ? (
               <button
                 type="submit"
@@ -263,6 +320,11 @@ export function Composer({
             )}
           </div>
         </div>
+        {dictationError && (
+          <div id={dictationStatus} role="status">
+            {dictationError}
+          </div>
+        )}
       </form>
     </div>
   );

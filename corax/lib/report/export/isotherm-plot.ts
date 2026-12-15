@@ -2,19 +2,15 @@ import { createRequire } from 'node:module';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import type { Point, UptakeUnit } from '../isotherm';
+import type { Point } from '../isotherm';
 
-export async function plotIsotherm(
-  dataDir: string,
-  source: {
-    sample?: string;
-    sha256: string;
-    unit: UptakeUnit;
-    branches: Record<'adsorption' | 'desorption', Point[]>;
-  },
-  signal?: AbortSignal,
-) {
-  signal?.throwIfAborted();
+type PlotSource = {
+  sample?: string;
+  sha256: string;
+  unit: string;
+  branches: Record<'adsorption' | 'desorption', Point[]>;
+};
+export async function drawIsotherm(source: PlotSource, scale: 'both' | 'linear' | 'log' = 'both') {
   const branches = source.branches;
   const points = [...branches.adsorption, ...branches.desorption];
   if (
@@ -29,18 +25,19 @@ export async function plotIsotherm(
   const { createCanvas }: typeof import('@napi-rs/canvas') = createRequire(import.meta.url)(
     '@napi-rs/canvas',
   );
-  const canvas = createCanvas(1440, 660),
+  const width = scale === 'both' ? 1440 : 740;
+  const canvas = createCanvas(width, 660),
     c = canvas.getContext('2d');
   c.fillStyle = 'white';
-  c.fillRect(0, 0, 1440, 660);
+  c.fillRect(0, 0, width, 660);
   c.fillStyle = '#172638';
   c.font = '24px sans-serif';
-  c.fillText(source.sample ?? 'Adsorption isotherm', 60, 45, 1300);
+  c.fillText(source.sample ?? 'Adsorption isotherm', 60, 45, width - 120);
   const min = Math.min(...positive.map((p) => p.pp0)),
     max = Math.max(...positive.map((p) => p.pp0)),
     ymax = Math.max(1e-15, ...points.map((p) => p.uptake));
-  for (const log of [false, true]) {
-    const x = log ? 805 : 95,
+  for (const log of scale === 'both' ? [false, true] : [scale === 'log']) {
+    const x = log && scale === 'both' ? 805 : 95,
       y = 125,
       w = 555,
       h = 402;
@@ -109,8 +106,14 @@ export async function plotIsotherm(
   }
   c.font = '14px monospace';
   c.fillStyle = '#405063';
-  c.fillText(`Source SHA-256: ${source.sha256}`, 60, 642);
-  const bytes = await canvas.encode('png');
+  c.fillText(`Source SHA-256: ${source.sha256}`, 60, 642, width - 110);
+  return canvas.encode('png');
+}
+
+export async function plotIsotherm(dataDir: string, source: PlotSource, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const { branches } = source;
+  const bytes = await drawIsotherm(source);
   signal?.throwIfAborted();
   const dir = join(dataDir, 'workspace', 'report');
   await mkdir(dir, { recursive: true });
@@ -121,7 +124,8 @@ export async function plotIsotherm(
     unit: source.unit,
     adsorptionCount: branches.adsorption.length,
     desorptionCount: branches.desorption.length,
-    logExcludedZero: points.length - positive.length,
+    logExcludedZero: [...branches.adsorption, ...branches.desorption].filter((p) => p.pp0 === 0)
+      .length,
     artifacts: [{ kind: 'file', path, label: '等温线（线性与半对数）.png' }],
   });
 }

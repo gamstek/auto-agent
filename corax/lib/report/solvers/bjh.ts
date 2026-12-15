@@ -1,13 +1,16 @@
 import type { Branch, Point } from '../isotherm';
+import { filmAngstrom, type Film } from './linear-models';
+import { inReportRange } from './report-range';
 
-type Thickness = 'harkins-jura' | 'halsey' | 'broekhoff-de-boer';
 export type BjhParameters = {
   branch: Branch;
   minPP0?: number;
   maxPP0?: number;
   minDiameterNm?: number;
   maxDiameterNm?: number;
-  thickness?: Thickness;
+  thickness?: Film;
+  rangeMode?: 'query' | 'adjacent' | 'all';
+  cumulative?: 'ascending' | 'descending';
   correction?: 'standard' | 'kjs';
   fraction?: number;
   kelvinFactorNm?: number;
@@ -29,75 +32,64 @@ export function fitBjh(
     thickness = 'harkins-jura',
     correction = 'standard',
     fraction = 0,
+    rangeMode = parameters.minPP0 !== undefined || parameters.maxPP0 !== undefined
+      ? 'query'
+      : 'adjacent',
+    cumulative = 'descending',
   } = parameters;
   if (!(minPP0 < maxPP0 && maxPP0 < 1 && minDiameterNm < maxDiameterNm))
     throw new Error('BJH 相对压力或孔径范围无效。');
   if (!(density > 0 && kelvinFactorNm > 0))
     throw new Error('BJH 需要正的液体体积换算系数及 Kelvin 系数。');
   if (branch === 'desorption' && fraction !== 0) throw new Error('BJH 分数修正仅用于吸附支。');
-  const selected = points
-    .filter(({ pp0, uptake }) => pp0 > 0 && pp0 >= minPP0 && pp0 <= maxPP0 && uptake >= 0)
-    .sort((a, b) => b.pp0 - a.pp0);
-  if (selected.length < 3) throw new Error('BJH 需要所选分支和压力范围内至少三个实测有效点。');
-  if (selected.some((point, i) => i && point.pp0 === selected[i - 1].pp0))
-    throw new Error('BJH 压力范围内有重复相对压力点，请确认选点。');
-  const measuredPointCount = selected.length;
-  const sharedTurningPoint =
-    branch === 'desorption' &&
-    adsorptionTurningPoint !== undefined &&
-    adsorptionTurningPoint.pp0 > selected[0].pp0 &&
-    adsorptionTurningPoint.pp0 <= maxPP0;
-
-  // Check the actual measurements before inserting the shared starting point.
-  let reversedSteps = 0;
-  let reversedUptake = 0;
-  const checkTrend = (rows: Point[]) => {
-    const peakUptake = Math.max(...rows.map(({ uptake }) => uptake));
-    reversedSteps = 0;
-    reversedUptake = 0;
-    for (let i = 1; i < rows.length; i++) {
-      const rise = rows[i].uptake - rows[i - 1].uptake;
-      if (rise > 0) {
-        reversedSteps++;
-        reversedUptake += rise;
-      }
-    }
-    const branchName = branch === 'desorption' ? '脱附' : '吸附';
-    if (rows[0].uptake <= rows.at(-1)!.uptake)
-      throw new Error(`BJH ${branchName}支的高压端吸附量不大于低压端，请核对分支和数据。`);
-    if (reversedUptake > peakUptake * 0.01)
-      throw new Error(
-        `BJH ${branchName}支累计反向吸附量超过该区间最大吸附量的 1%，请核对分支和数据。`,
-      );
-  };
-  checkTrend(selected);
-  if (sharedTurningPoint) {
-    selected.unshift(adsorptionTurningPoint);
-    checkTrend(selected);
-  }
-  const film = (p: number) => {
-    if (thickness === 'halsey') return 0.354 * (-5 / Math.log(p)) ** 0.333;
-    if (thickness === 'harkins-jura') return Math.sqrt(13.99 / (0.034 - Math.log10(p))) / 10;
-    // SiCOPE BDB: log10(P/P0) = -16.11/t² + 0.1682 exp(-0.1137t), t in Å.
-    const target = Math.log10(p);
-    let lo = 0,
-      hi = 1;
-    const pressure = (t: number) => -16.11 / (t * t) + 0.1682 * Math.exp(-0.1137 * t);
-    while (pressure(hi) < target) hi *= 2;
-    for (let i = 0; i < 60; i++) {
-      const mid = (lo + hi) / 2;
-      if (pressure(mid) < target) lo = mid;
-      else hi = mid;
-    }
-    return (lo + hi) / 20;
-  };
+  if (rangeMode !== 'query' && (parameters.minPP0 !== undefined || parameters.maxPP0 !== undefined))
+    throw new Error('限定 BJH 压力范围时应使用 query 模式。');
+  if (
+    rangeMode === 'all' &&
+    (parameters.minDiameterNm !== undefined || parameters.maxDiameterNm !== undefined)
+  )
+    throw new Error('BJH 全范围模式不接受指定孔径区间。');
+  const film = (p: number) => filmAngstrom(p, thickness) / 10;
   const offset = correction === 'kjs' ? 0.3 : 0;
   const effectiveFactor = kelvinFactorNm / (1 + fraction);
-  const rows = selected.map((p) => ({
-    ...p,
-    t: film(p.pp0),
-    rk: -effectiveFactor / Math.log(p.pp0) + offset,
-  }));
+  const turning = branch === 'desorption' ? adsorptionTurningPoint : undefined;
+  const all = (turning ? [turning, ...points] : points)
+    .filter((p) => p.pp0 > 0 && p.pp0 < 0.9998)
+    .sort((a, b) => b.pp0 - a.pp0)
+    .map((point) => {
+      const t = film(point.pp0),
+        rk = -effectiveFactor / Math.log(point.pp0) + offset;
+      return { ...point, t, rk, width: 2 * (t + rk), shared: point === turning };
+    });
+  const upper = Math.max(1.11, maxDiameterNm);
+  let selected;
+  if (rangeMode === 'adjacent') {
+    // Earlier desktop builds include the bracketing endpoints of boundary bins.
+    const start = all.findIndex((p) => p.width <= upper),
+      end = all.reduce((last, p, i) => (p.width >= minDiameterNm ? i : last), -1);
+    selected = start < 0 || end < 0 ? [] : all.slice(Math.max(0, start - 1), end + 2);
+  } else
+    selected = all.filter((p) =>
+      rangeMode === 'all'
+        ? inReportRange(p.width, 0.1, Infinity)
+        : inReportRange(p.pp0, minPP0, maxPP0) && inReportRange(p.width, minDiameterNm, upper),
+    );
+  if (selected.length < 3)
+    throw new Error('BJH 需要所选范围内至少三个有效点（含合格的共享转折点）。');
+  if (selected.some((point, i) => i && point.pp0 === selected[i - 1].pp0))
+    throw new Error('BJH 压力范围内有重复相对压力点，请确认选点。');
+  const sharedTurningPoint = selected.some((p) => p.shared);
+  const measuredPointCount = selected.length - Number(sharedTurningPoint);
+  let reversedSteps = 0;
+  let reversedUptake = 0;
+  for (let i = 1; i < selected.length; i++) {
+    const rise = selected[i].uptake - selected[i - 1].uptake;
+    if (rise > 0) {
+      reversedSteps++;
+      reversedUptake += rise;
+    }
+  }
+  const rows = selected;
   const bins: {
     highPP0: number;
     lowPP0: number;
@@ -112,17 +104,18 @@ export function fitBjh(
   let skippedSteps = 0;
   let before = rows[0];
   for (const curr of rows.slice(1)) {
-    const measured = density * (before.uptake - curr.uptake);
-    const dt = before.t - curr.t;
+    const measured = density * Math.abs(before.uptake - curr.uptake);
+    const dt = Math.abs(before.t - curr.t);
     const filmLoss = bins.reduce((sum, bin) => {
       const radius = bin.diameterNm / 2;
       return (
         sum +
-        (bin.poreVolumeCm3G * ((radius - curr.t) ** 2 - (radius - before.t) ** 2)) / radius ** 2
+        (bin.poreVolumeCm3G * ((radius - before.t + dt) ** 2 - (radius - before.t) ** 2)) /
+          radius ** 2
       );
     }, 0);
     const condensed = measured - filmLoss;
-    if (!(condensed > 0 && dt > 0)) {
+    if (!(condensed > 0)) {
       skippedSteps++;
       // On adsorption let the next point account for the unallocated step.
       if (branch === 'desorption') before = curr;
@@ -131,7 +124,11 @@ export function fitBjh(
     // Standard/KJS Kelvin weighting and film correction follow the G12 equations.
     const core = ((before.rk + curr.rk) * before.rk * curr.rk) / (before.rk ** 2 + curr.rk ** 2);
     const p = Math.exp(-effectiveFactor / (core - offset));
-    const radius = core + film(p);
+    // G12 uses a float literal for the Halsey exponent only at the mean
+    // pressure; the two endpoint films use the double-precision exponent.
+    const meanFilm =
+      thickness === 'halsey' ? (3.54 * (-5 / Math.log(p)) ** Math.fround(0.333)) / 10 : film(p);
+    const radius = core + meanFilm;
     const diameterNm = 2 * radius;
     const poreVolumeCm3G = condensed * (radius / core) ** 2;
     const areaM2G = (4000 * poreVolumeCm3G) / diameterNm;
@@ -157,9 +154,11 @@ export function fitBjh(
   }
   let totalPoreVolumeCm3G = 0,
     totalAreaM2G = 0;
+  if (cumulative === 'ascending') bins.reverse();
   const distribution = bins
-    .filter((bin) => bin.diameterNm >= minDiameterNm && bin.diameterNm <= maxDiameterNm)
-    .sort((a, b) => b.diameterNm - a.diameterNm)
+    .filter(
+      (bin) => rangeMode !== 'adjacent' || inReportRange(bin.diameterNm, minDiameterNm, upper),
+    )
     .map((bin) => ({
       ...bin,
       cumulativeCm3G: (totalPoreVolumeCm3G += bin.poreVolumeCm3G),
@@ -167,13 +166,14 @@ export function fitBjh(
     }));
   if (!distribution.length) throw new Error('所选 BJH 孔径范围未得到有效的正孔容分布。');
   return {
-    method: 'g12-bjh-cylindrical-v1',
+    method: 'g12-bjh-cylindrical-v2',
     parameters: {
       branch,
-      minPP0,
-      maxPP0,
-      minDiameterNm,
-      maxDiameterNm,
+      rangeMode,
+      cumulative,
+      ...(rangeMode === 'query' ? { minPP0, maxPP0 } : {}),
+      minDiameterNm: rangeMode === 'all' ? 0.1 : minDiameterNm,
+      maxDiameterNm: upper,
       thickness,
       correction,
       fraction,
@@ -193,7 +193,7 @@ export function fitBjh(
       'BJH 使用圆柱孔 Kelvin 模型，不用于定量解释微孔。',
       ...(reversedSteps
         ? [
-            `${reversedSteps} 个压力间隔有小幅反向波动；累计反向吸附量为 ${Number(reversedUptake.toPrecision(4))} cm³(STP)/g。`,
+            `${reversedSteps} 个压力间隔有反向波动；累计反向吸附量为 ${Number(reversedUptake.toPrecision(4))} cm³(STP)/g。`,
           ]
         : []),
       ...(skippedSteps ? [`${skippedSteps} 个压力间隔未产生可分配的正孔容。`] : []),

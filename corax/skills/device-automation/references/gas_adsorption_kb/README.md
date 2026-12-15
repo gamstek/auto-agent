@@ -1,17 +1,25 @@
-# 气体吸附分析资料
+# 气体吸附分析资料 v2.0
 
-从 [MASTER_KB.md](./MASTER_KB.md) 的资产表和规则 ID 检索。`references/materials/` 是测量前的制样与实验模板；这里的材料专题用于解释已有数据。两者不是同一种模板。
+按下列导航在[总库](./MASTER_KB.md)内检索与问题直接相关的小节。随包经验库当前只有[模板](./experience_cards/_TEMPLATE.md)，没有已发布案例。用 `glob` 查 `experience_cards/EXP-*.md` 时，空结果是正常的，无需再列目录确认。新增卡片只引用 `status: active` 且条件相符的记录。
 
-| 资料               | 位置与读法                                                                                                                                                              |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 物理规则与模型依据 | [总库](./MASTER_KB.md)，按 `BET-001`、`BJH-001`、`DFT-001` 等定位；摘要不是标准原文                                                                                     |
-| 形态对照           | [IUPAC 参考图](./general_knowledge/IUPAC_六类物理吸附等温线标准示意图.png)，与实测点自绘图比较                                                                          |
-| 厂家错误           | [错误码字典](./instrument_specs/计算模块报错码字典.md)，按文件或工具实际给出的码查阅                                                                                    |
-| 交付件样式         | [报告版式规范](./report_templates/Instrument_Report_Format_Spec.md)，示例不是样品数据                                                                                   |
-| 经验               | [卡片模板](./experience_cards/_TEMPLATE.md)仅规定结构，不是案例。查找 `experience_cards/EXP-*.md`，只引用实际找到且状态为 active 的卡片。`domain_materials/` 为扩展位置 |
+## 总库速查
 
-以下脱敏版式样例随 Skill 安装。样例保留文字与数据表，不含原报告的客户信息和嵌入图片。核对条款需使用授权标准原文，不能从下面的索引推测页码。
+直接按行读取相关段落，引用时以实际读到的标题和行号为准。
 
-- 标准查询：[IUPAC 2015](https://doi.org/10.1515/pac-2014-1117)；GB/T 19587-2017、GB/T 21650.2-2008 和 GB/T 21650.3-2011 可按编号在[国家标准全文公开系统](https://openstd.samr.gov.cn/)查阅。总库中的 `standards/` 路径为本地授权资料包约定，不是公开版内置文件。
-- PDF 版式：[全模型](./report_templates/报告版式样例_PDF_全模型含DFT_DR_DA_Langmuir_tPlot.pdf)、[双支全量](./report_templates/报告版式样例_双支全量模块_概要_等温线_BET_BJH吸脱附_HK.pdf)、[单吸附支](./report_templates/报告版式样例_单吸附支模块_概要_等温线_BJH吸附.pdf)。
-- Excel 版式：[双支全量](./report_templates/报告版式样例_Excel_双支全量模块_概要_等温线_BET_BJH吸脱附_HK.xlsx)、[精简 BET](./report_templates/报告版式样例_Excel_精简BET模块.xlsx)。
+| 主题                           | `MASTER_KB.md` 行段 |
+| ------------------------------ | ------------------- |
+| 资产索引与标准摘要             | 1–105               |
+| 等温线、滞后环及数据质量       | 106–154             |
+| 模型适用性、信息缺失、单点指标 | 155–207             |
+| BET 选点                       | 208–235             |
+| BJH 支线、膜厚与孔宽           | 236–267             |
+| HK 与校正                      | 268–292             |
+| DFT 选核、几何及参数           | 293–338             |
+| Langmuir、t-Plot、DR、DA       | 339–末尾            |
+
+## 配套资料
+
+- 判型：结合实测点和[等温线图谱](./general_knowledge/IUPAC_六类物理吸附等温线标准示意图.png)、[滞后环图谱](./general_knowledge/IUPAC_六类滞后环标准示意图.png)，参考 ISO-001 至 ISO-004。缺脱附支时不能凭示意图推断滞后环。
+- 选型：MOD-001 至 MOD-003；按项目查 BET、BJH、DFT、HK 或 EXT 章节。给出原句及出处，模板或原报告列出某模型不代表它适用。
+- 参数：查[计算引擎参数接口与物性常数表](./instrument_specs/计算引擎参数接口与物性常数表.md)及其开头的接口差异说明；[报错码字典](./instrument_specs/计算模块报错码字典.md)用于解释实际返回的错误。
+- 标准：[IUPAC 2015](https://doi.org/10.1515/pac-2014-1117)、[国家标准全文公开系统](https://openstd.samr.gov.cn/)。`standards/` 是授权原件目录约定。未读到原件时引用 `MASTER_KB.md` 的 STD 摘要，不能冒充标准原文。

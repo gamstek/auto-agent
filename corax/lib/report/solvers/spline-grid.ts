@@ -2,6 +2,7 @@ import type { Kernel } from '../sicope/kernel';
 import type { Point } from '../isotherm';
 import { stpVolumePerMmol } from '../isotherm';
 import { setImmediate } from 'node:timers/promises';
+import { regularizationScan } from './regularization';
 
 // Reconstruct density per log-width with 70 nonnegative cubic spline weights.
 // Physical lambda multiplies integrated spline curvature, without column normalization.
@@ -41,11 +42,15 @@ function curveAt(k: Kernel, j: number, p: number) {
 
 // NNLS on a positive definite regularized normal matrix. Solve the passive
 // subset by Cholesky, stepping back to the boundary if a weight becomes negative.
-function nnls(h: Float64Array[], b: Float64Array) {
+function nnls(
+  h: Float64Array[],
+  b: Float64Array,
+  residual: (ix: number[], z: Float64Array) => Float64Array,
+) {
   const x = new Float64Array(N),
     active = new Set<number>();
   for (let iter = 0; iter < 8 * N * N; iter++) {
-    let best = Math.max(1, ...b.map(Math.abs)) * 1e-11,
+    let best = Math.max(1, ...b.map(Math.abs)) * (128 * Number.EPSILON),
       enter = -1;
     for (let j = 0; j < N; j++)
       if (!active.has(j)) {
@@ -74,6 +79,20 @@ function nnls(h: Float64Array[], b: Float64Array) {
       for (let i = ix.length - 1; i >= 0; i--) {
         for (let j = i + 1; j < ix.length; j++) z[i] -= l[j][i] * z[j];
         z[i] /= l[i][i];
+      }
+      // Normal equations lose accuracy for nearby kernel columns at small λ.
+      // Refine on the original observations, reusing the passive Cholesky factor.
+      if (z.every((v) => v > 0)) {
+        const delta = residual(ix, z);
+        for (let i = 0; i < ix.length; i++) {
+          for (let j = 0; j < i; j++) delta[i] -= l[i][j] * delta[j];
+          delta[i] /= l[i][i];
+        }
+        for (let i = ix.length - 1; i >= 0; i--) {
+          for (let j = i + 1; j < ix.length; j++) delta[i] -= l[j][i] * delta[j];
+          delta[i] /= l[i][i];
+          z[i] += delta[i];
+        }
       }
       if (z.every((v) => v > 0)) {
         ix.forEach((j, i) => {
@@ -104,19 +123,24 @@ export async function fitSplineGrid(
   lambda: number | undefined,
   signal?: AbortSignal,
   edges = [1, 2, 5, 10, 20, 100],
+  scanLambda = 0.2,
+  gridStart: 'gas' | 'kernel' = 'gas',
 ) {
   if (edges.some((e, i) => !Number.isFinite(e) || e <= (edges[i - 1] ?? 0)))
     throw new Error('孔宽分段边界必须严格递增。');
   const lo = Math.min(...source.map((p) => p.pp0)),
     hi = Math.max(...source.map((p) => p.pp0));
-  const firstTransition = k.transitions.findIndex((p) => p >= lo && p <= hi);
+  const firstTransition = k.transitions
+    .slice(0, k.poreColumnCount)
+    .findIndex((p) => p >= lo && p <= hi);
   if (firstTransition < 0)
     throw new Error('所选压力范围未覆盖模型孔宽跃迁边界，无法报告孔径分布。');
   const first = Math.max(0, firstTransition - 1);
-  let last = k.transitions.length - 1;
+  let last = k.poreColumnCount - 1;
   while (last > firstTransition && !(k.transitions[last] >= lo && k.transitions[last] <= hi))
     last--;
-  const minWidth = { N2: 3, AR: 2.95, CO2: 3.23, H2: 3 }[k.gas] ?? 3;
+  const minWidth =
+    gridStart === 'kernel' ? k.widths[0] : ({ N2: 3, AR: 2.95, CO2: 3.23, H2: 2 }[k.gas] ?? 3);
   const start = Math.log(minWidth),
     end = Math.log(k.widths.at(-1)!),
     h = (end - start) / segments;
@@ -179,13 +203,22 @@ export async function fitSplineGrid(
       rhs[j] += row[j] * obs[i].uptake;
       for (let l = 0; l < N; l++) gram[j][l] += row[j] * row[l];
     }
-  const candidates = [];
-  for (const weight of lambda === undefined
-    ? Array.from({ length: 13 }, (_, i) => 10 ** (-3 + i / 2))
-    : [lambda]) {
+  async function evaluate(weight: number) {
     await setImmediate(undefined, { signal });
     const system = gram.map((r, j) => r.map((v, i) => v + weight * curvature[j][i]));
-    const sol = nnls(system, rhs);
+    const sol = nnls(system, rhs, (ix, z) => {
+      const values = new Float64Array(N);
+      ix.forEach((col, j) => {
+        values[col] = z[j];
+      });
+      const errors = A.map((row, i) => obs[i].uptake - dot(row, values));
+      return Float64Array.from(
+        ix,
+        (col) =>
+          A.reduce((s, row, i) => s + row[col] * errors[i], 0) -
+          weight * dot(curvature[col], values),
+      );
+    });
     const fitted = A.map((r) => dot(r, sol.x));
     let roughness = 0;
     for (let i = 0; i < segments; i++)
@@ -196,42 +229,27 @@ export async function fitSplineGrid(
           (sol.x[i - 3] ?? 0)) /
           3) **
         2;
-    candidates.push({
+    return {
       ...sol,
       lambda: weight,
       fitted,
       rmse: Math.sqrt(fitted.reduce((s, v, i) => s + (v - obs[i].uptake) ** 2, 0) / obs.length),
       roughness,
-    });
+    };
   }
-  // Least-squares corner on the residual/roughness curve: r = b + a/g.
+  const candidates = [];
+  const weights =
+    lambda === undefined ? Array.from({ length: 13 }, (_, i) => 10 ** (3 - i / 2)) : [lambda];
+  if (lambda === undefined && !weights.includes(scanLambda)) weights.push(scanLambda);
+  for (const weight of weights.sort((a, b) => b - a)) candidates.push(await evaluate(weight));
+  // G12 solves from high to low, but stores by the original (ascending) index.
+  // Both the adjacent-knot filter and the smoothing spline consume that order.
+  candidates.reverse();
   const good = candidates.filter((c) => c.converged);
   if (!good.length) throw new Error('样条反演未收敛。');
-  let selected = good[0],
-    best = -Infinity;
-  let sx = 0,
-    sy = 0,
-    sxx = 0,
-    sxy = 0;
-  for (const { roughness: x, rmse: r } of good) {
-    sx += x;
-    sy += r * x;
-    sxx += x * x;
-    sxy += r * x * x;
-  }
-  const det = good.length * sxx - sx * sx;
-  if (det > 0) {
-    const a = (sxx * sy - sx * sxy) / det,
-      b = (good.length * sxy - sx * sy) / det;
-    for (const candidate of good) {
-      const d = candidate.rmse - b;
-      const curvature = (2 * a) / (d ** 3 * (1 + (a * a) / d ** 4) ** 1.5);
-      if (Number.isFinite(curvature) && curvature > best) {
-        best = curvature;
-        selected = candidate;
-      }
-    }
-  }
+  const scan = lambda === undefined ? regularizationScan(good) : undefined;
+  const selected = scan ? await evaluate(10 ** scan.logLambda) : good[0];
+  if (!selected.converged) throw new Error('最终正则化参数下样条反演未收敛。');
   const profile = (seg: number, u: number) =>
     basis(u).reduce((s, v, i) => s + v * (selected.x[seg - 3 + i] ?? 0), 0);
   const integral = (seg: number, u: number) =>
@@ -243,18 +261,37 @@ export async function fitSplineGrid(
     areaBaseline = 0,
     displayArea = 0,
     previousWidth = 0;
-  const distribution = k.widths.slice(first, last + 1).map((original, i, arr) => {
+  const remainingEdges = new Set([20, 500]);
+  // Mixed-geometry files encode switches in the final row, not in their name.
+  // G12 starts in slit geometry, switching only at a recorded transition.
+  const codes = k.geometryCodes;
+  let areaFactor = k.geometry === 'Cylinder' ? 40000 : 20000;
+  const areaFactors = k.widths.map((_, j) => {
+    if (codes && j > 0) {
+      if (codes[j - 1] === 20000 && codes[j] === 40000) areaFactor = 40000;
+      if ((codes[j - 1] === 20000 || codes[j - 1] === 40000) && codes[j] === 60000)
+        areaFactor = 60000;
+    }
+    return areaFactor * k.areaMultiplier;
+  });
+  const distribution = k.widths.slice(first, last + 1).map((original, i) => {
     let width = original;
-    for (const edge of [20, 500])
-      if (i > 0 && arr[i - 1] < edge - 0.005 && width > edge + 0.005) width = edge;
+    // The first reported bin can itself cross 20 Å when low pressure data is absent.
+    for (const edge of remainingEdges) {
+      if (Math.abs(original - edge) < 0.005) remainingEdges.delete(edge);
+      else if (width > edge) {
+        width = edge;
+        remainingEdges.delete(edge);
+      }
+    }
     const coordinate = Math.max(0, Math.min(segments, (Math.log(width) - start) / h));
-    const seg = Math.min(segments - 1, Math.round(coordinate));
+    // The last half interval rounds to the zero-padded spline, not the last cubic.
+    const seg = Math.round(coordinate);
     const u = coordinate - seg;
-    let cumulative = Math.max(total, prefix[seg] + integral(seg, u));
+    let cumulative = Math.max(0, prefix[seg] + integral(seg, u));
     if (profile(seg, u) < 0) cumulative = total;
-    const vol = cumulative - total;
     total = cumulative;
-    // For the three supported slit kernels dS = 20000 dV / w (w in Å).
+    const geometryFactor = areaFactors[first + i];
     let increment = 0;
     {
       const nodes = [0.1488743389, 0.4333953941, 0.6794095682, 0.8650633666, 0.9739065285],
@@ -268,27 +305,39 @@ export async function fitSplineGrid(
             const pos = (Math.log(w) - start) / h;
             if (pos <= 0 || pos >= segments) continue;
             const ix = Math.round(pos);
-            increment += ((step / 2) * weights[j] * 20000 * profile(ix, pos - ix)) / (w * w);
+            increment +=
+              ((step / 2) * weights[j] * geometryFactor * profile(ix, pos - ix)) / (w * w);
           }
       }
     }
     previousWidth = width;
     area += increment;
-    if (!i) areaBaseline = Math.max(0, area);
+    // The native baseline is the bin before the first transition. When the
+    // first transition is already at index zero, its predecessor is padding.
+    if (!i && firstTransition > 0) areaBaseline = Math.max(0, area);
     const previousArea = displayArea;
     displayArea = Math.max(0, area - areaBaseline);
     return {
       widthAngstrom: width,
-      poreVolumeCm3G: vol,
+      poreVolumeCm3G: 0,
       cumulativeCm3G: total,
       cumulativeAreaM2G: displayArea,
       areaM2G: displayArea - previousArea,
       dvDWidthAngstrom: Math.max(0, profile(seg, u)) / width,
+      dAreaDWidthAngstrom: (geometryFactor * Math.max(0, profile(seg, u))) / (width * width),
     };
   });
+  // G12 outputs the spline cumulative and differential, not bin increments.
+  // Small local decreases must not be integrated twice into the extra bins.
+  let allocated = 0;
+  for (const bin of distribution) {
+    const upper = Math.max(allocated, Math.min(total, bin.cumulativeCm3G));
+    bin.poreVolumeCm3G = upper - allocated;
+    allocated = upper;
+  }
   // OPT bins are integrated intervals, unlike the discrete measured-mode bins.
-  // Evaluate interior edges on the same spline, respecting the monotonic envelope
-  // used for the instrument table. Endpoints reuse the reported cumulative value.
+  // Interior edges use the same spline. Only the band aggregates enforce
+  // monotonicity; the instrument table retains its original spline values.
   function cumulativeAt(width: number) {
     const i = distribution.findIndex((p) => p.widthAngstrom >= width);
     if (i < 0) return total;
@@ -296,12 +345,12 @@ export async function fitSplineGrid(
     if (p.widthAngstrom === width) return p.cumulativeCm3G;
     const previous = distribution[i - 1]?.cumulativeCm3G ?? 0;
     const coord = Math.max(0, Math.min(segments, (Math.log(width) - start) / h));
-    const seg = Math.min(segments - 1, Math.round(coord));
+    const seg = Math.round(coord);
     return Math.max(previous, Math.min(p.cumulativeCm3G, prefix[seg] + integral(seg, coord - seg)));
   }
   let lowerVolume = 0;
   const poreBands = [...edges, Infinity].map((upper, i) => {
-    const cumulativeCm3G = Math.max(lowerVolume, cumulativeAt(upper * 10)),
+    const cumulativeCm3G = Math.max(lowerVolume, Math.min(total, cumulativeAt(upper * 10))),
       volumeCm3G = cumulativeCm3G - lowerVolume;
     lowerVolume = cumulativeCm3G;
     return {
@@ -314,13 +363,17 @@ export async function fitSplineGrid(
   });
   return {
     poreBands,
-    method: 'sicope-logwidth-spline-nnls-v1',
+    gridStart,
+    gridMinWidthAngstrom: minWidth,
+    method: 'sicope-logwidth-spline-nnls-v3',
     pointSelection: 'opt',
     sourcePointCount: source.length,
     omittedPoints: 0,
     lambda: selected.lambda,
-    selection: lambda === undefined ? 'opt-ls' : 'fixed',
-    converged: selected.converged,
+    selection: lambda === undefined ? 'opt-combined' : 'fixed',
+    logLambda: Math.log10(selected.lambda),
+    scan,
+    converged: Boolean(selected.converged),
     candidates: candidates.map(({ lambda, rmse, roughness, iterations, converged }) => ({
       lambda,
       rmse,

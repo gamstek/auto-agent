@@ -50,3 +50,10 @@
 .corax-message [data-streaming='true'] {
   min-height: 1em;
 }
+.chat-evidence-note {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  border-inline-start: 2px solid var(--control-border);
+  padding-inline-start: 12px;
+}

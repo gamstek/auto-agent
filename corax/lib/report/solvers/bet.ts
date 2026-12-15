@@ -1,12 +1,39 @@
 import type { Point } from '../isotherm';
+import { inReportRange } from './report-range';
+
+// Printed isotherms normally lack the target column. Preserve the observed
+// pressure even when a target is available; it is what enters the formula.
+export function singlePointBet(points: Point[], crossSectionNm2: number) {
+  let chosen: Point | undefined;
+  for (const p of points) {
+    if (
+      p.targetPP0 === 0.3 ||
+      !chosen ||
+      (chosen.targetPP0 !== 0.3 && Math.abs(p.pp0 - 0.3) < Math.abs(chosen.pp0 - 0.3))
+    )
+      chosen = p;
+  }
+  if (!chosen) return null;
+  const qm = (1 - chosen.pp0) * chosen.uptake;
+  return {
+    selection: chosen.targetPP0 === 0.3 ? 'target' : 'nearest',
+    pp0: chosen.targetPP0 === 0.3 ? 0.3 : chosen.pp0,
+    measuredPP0: chosen.pp0,
+    qm,
+    areaM2G: (qm * 6.02214076e23 * crossSectionNm2) / 2.2414e22,
+  };
+}
 
 export function fitBet(points: Point[], minPP0 = 0.045, maxPP0 = 0.31, crossSectionNm2 = 0.162) {
   const selected = points.filter(
-    (p) => p.pp0 >= minPP0 && p.pp0 <= maxPP0 && p.pp0 > 0 && p.pp0 < 1 && p.uptake > 0,
+    (p) => inReportRange(p.pp0, minPP0, maxPP0) && p.pp0 > 0 && p.pp0 < 1,
   );
   if (new Set(selected.map((p) => p.pp0)).size < 2)
     throw new Error('BET 拟合区间内至少需要两个不同压力点。');
-  const xy = selected.map(({ pp0, uptake }) => [pp0, pp0 / (uptake * (1 - pp0))]);
+  const xy = selected.map(({ pp0, uptake }) => [
+    pp0,
+    uptake === 0 ? 0 : pp0 / (uptake * (1 - pp0)),
+  ]);
   const mx = xy.reduce((sum, [x]) => sum + x, 0) / xy.length;
   const my = xy.reduce((sum, [, y]) => sum + y, 0) / xy.length;
   const slope =
@@ -16,10 +43,14 @@ export function fitBet(points: Point[], minPP0 = 0.045, maxPP0 = 0.31, crossSect
   const qm = 1 / (intercept + slope);
   const c = 1 / (intercept * qm);
   const ss = xy.reduce((sum, [, y]) => sum + (y - my) ** 2, 0);
-  const rSquared = ss
-    ? 1 - xy.reduce((sum, [x, y]) => sum + (y - intercept - slope * x) ** 2, 0) / ss
-    : null;
+  const residualSS = xy.reduce((sum, [x, y]) => sum + (y - intercept - slope * x) ** 2, 0);
+  const xx = xy.reduce((sum, [x]) => sum + (x - mx) ** 2, 0);
+  const rSquared = ss ? 1 - residualSS / ss : null;
+  const sigma = xy.length === 2 ? 0 : Math.sqrt(residualSS / (xy.length - 2));
+  const slopeError = sigma / Math.sqrt(xx),
+    interceptError = sigma * Math.sqrt(1 / xy.length + mx ** 2 / xx);
   const warnings: string[] = [];
+  if (selected.some((p) => p.uptake === 0)) warnings.push('零吸附量点按仪器规则使用 Y=0。');
   const positiveFinite = (value: number) => value > 0 && Number.isFinite(value);
   const finiteOrNull = (value: number) => (Number.isFinite(value) ? value : null);
   const area = qm * ((6.02214076e23 * crossSectionNm2) / 2.2414e22);
@@ -44,6 +75,15 @@ export function fitBet(points: Point[], minPP0 = 0.045, maxPP0 = 0.31, crossSect
   return {
     status: areaM2G === null ? 'invalid' : warnings.length ? 'warning' : 'ok',
     areaM2G,
+    slopeError,
+    interceptError,
+    correlation:
+      xy.length === 2
+        ? 1
+        : rSquared === null
+          ? null
+          : Math.sign(slope) * Math.sqrt(Math.max(0, rSquared)),
+    areaErrorM2G: areaM2G === null ? null : areaM2G * Math.hypot(slopeError, interceptError) * qm,
     crossSectionNm2,
     qm: finiteOrNull(qm),
     c: finiteOrNull(c),

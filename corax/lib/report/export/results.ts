@@ -37,6 +37,18 @@ export function summarizeSamResults(
         pointSelection: r.pointSelection,
         regularizationSelection: r.selection,
         lambda: r.lambda,
+        ...('externalSurfaceCoefficient' in r
+          ? { externalSurfaceCoefficient: r.externalSurfaceCoefficient }
+          : {}),
+        ...('scan' in r
+          ? {
+              scan: r.scan,
+              logLambda: r.logLambda,
+              gridStart: r.gridStart,
+              gridMinWidthAngstrom: r.gridMinWidthAngstrom,
+              totalAreaM2G: r.totalAreaM2G,
+            }
+          : {}),
         rmse: r.rmse,
         converged: r.converged,
         totalPoreVolumeCm3G: r.totalPoreVolumeCm3G,
@@ -48,6 +60,8 @@ export function summarizeSamResults(
         branch: r.branch,
         fitPointCount: r.fitPointCount,
         areaM2G: r.areaM2G,
+        windowUnit: r.windowUnit,
+        areaErrorM2G: r.areaErrorM2G,
         selectedWindow: r.selectedWindow,
         qm: r.qm,
         bPerMmHg: r.bPerMmHg,
@@ -60,6 +74,8 @@ export function summarizeSamResults(
         branch: r.branch,
         fitPointCount: r.fitPointCount,
         thickness: r.thickness,
+        areaCorrection: r.areaCorrection,
+        converged: r.converged,
         selectedWindow: r.selectedWindow,
         externalAreaM2G: r.externalAreaM2G,
         microporeVolumeCm3G: r.microporeVolumeCm3G,
@@ -74,6 +90,10 @@ export function summarizeSamResults(
           status: r.status,
           fitPointCount: r.fitPointCount,
           areaM2G: r.areaM2G,
+          areaErrorM2G: r.areaErrorM2G,
+          c: r.c,
+          singlePoint: r.singlePoint,
+          warnings: r.warnings,
           rSquared: r.rSquared,
         }
       : {
@@ -81,6 +101,8 @@ export function summarizeSamResults(
           branch: r.branch,
           fitPointCount: r.fitPointCount,
           totalPoreVolumeCm3G: r.totalPoreVolumeCm3G,
+          totalAreaM2G: r.totalAreaM2G,
+          rangeMode: r.parameters.rangeMode,
         };
   });
 }

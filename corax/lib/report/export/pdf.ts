@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { calculateIsotherm } from '../calculate';
+import type { CitationReport } from '../citations';
 import type { readReport } from '../sources/pdf';
 import type { SupplementEntry } from '../supplement';
 import { reportDiagnostic } from './diagnostic-language';
@@ -17,7 +18,7 @@ type ReportInput = Pick<Report, 'summaryMetrics' | 'branchSource' | 'sha256'> &
     branches: Record<'adsorption' | 'desorption', readonly { pp0: number; uptake: number }[]>;
     uptakeUnit?: string;
     sourceFormat?: 'PDF';
-    instrument?: 'SiCOPE';
+    citations?: CitationReport;
     sheetLocator?: string;
     measuredRows?: readonly {
       pp0: number;
@@ -57,11 +58,10 @@ export async function exportSupplementPdf(
   const t = (zh: string, en: string) => (language === 'zh-CN' ? zh : en);
   const diagnostic = (message: string) => reportDiagnostic(message, language);
   const heading = report.uptakeUnit
-    ? (report.instrument === 'SiCOPE' ? 'SiCOPE ' : '') +
-      t('等温线分析报告', 'Isotherm Analysis Report')
+    ? t('等温线分析报告', 'Isotherm Analysis Report')
     : !plan?.length && !results.length
-      ? t('SiCOPE 原报告整理版', 'SiCOPE Source Report Extract')
-      : t('SiCOPE 补充分析报告', 'SiCOPE Supplementary Analysis Report');
+      ? t('吸附原报告整理版', 'Adsorption Source Report Extract')
+      : t('吸附补充分析报告', 'Adsorption Supplementary Analysis Report');
   const PDFDocument: typeof import('pdfkit') = createRequire(import.meta.url)('pdfkit');
   const doc = new PDFDocument({
     size: 'A4',
@@ -306,10 +306,8 @@ export async function exportSupplementPdf(
         [
           t('样品名称', 'Sample'),
           report.sample.name,
-          report.sample.sam && report.uptakeUnit
-            ? t('分析口（SAM 原值）', 'Port (SAM value)')
-            : t('分析口', 'Port'),
-          report.sample.port,
+          t('吸附量单位', 'Uptake unit'),
+          report.uptakeUnit ?? fitUptakeUnit,
         ],
         [
           t('样品质量', 'Mass'),
@@ -332,16 +330,40 @@ export async function exportSupplementPdf(
       ],
       [0.18, 0.34, 0.2, 0.28],
     );
+    if (report.citations) {
+      title(t('模型与参数建议', 'Model and parameter recommendations'));
+      for (const item of report.citations.conclusions) {
+        line(`${item.decision} ${item.markers}`);
+        line(item.basis);
+        doc.moveDown(0.5);
+      }
+    }
     if (report.uptakeUnit) {
-      title(t('实测等温线', 'Measured isotherm'));
-      chart(
-        (['adsorption', 'desorption'] as const).map((branch) => ({
-          name: branch === 'adsorption' ? t('吸附', 'Adsorption') : t('脱附', 'Desorption'),
-          points: report.branches[branch].map((p) => [p.pp0, p.uptake]),
-        })),
-        'P/P0',
-        `Q (${report.uptakeUnit})`,
-      );
+      for (const log of [false, true]) {
+        if (
+          new Set(
+            [...report.branches.adsorption, ...report.branches.desorption]
+              .filter((p) => !log || p.pp0 > 0)
+              .map((p) => p.pp0),
+          ).size < 2
+        )
+          continue;
+        title(
+          log
+            ? t('等温线对数图', 'Isotherm · log pressure')
+            : t('等温线线性图', 'Isotherm · linear pressure'),
+        );
+        chart(
+          (['adsorption', 'desorption'] as const).map((branch) => ({
+            name: branch === 'adsorption' ? t('吸附', 'Adsorption') : t('脱附', 'Desorption'),
+            points: report.branches[branch].map((p) => [p.pp0, p.uptake]),
+          })),
+          'P/P0',
+          `Q (${report.uptakeUnit})`,
+          undefined,
+          log,
+        );
+      }
     } else title(t('原报告概要', 'Original report summary'));
     if (report.summaryMetrics.length) {
       table(
@@ -377,7 +399,10 @@ export async function exportSupplementPdf(
           ]),
         );
     }
-    if (report.measuredRows?.length) {
+    const measured: ReportInput['measuredRows'] =
+      report.measuredRows ??
+      (report.uptakeUnit ? [...report.branches.adsorption, ...report.branches.desorption] : []);
+    if (measured.length) {
       doc.addPage();
       title(t('等温线表格报告', 'Isotherm measurements'));
       table(
@@ -388,12 +413,12 @@ export async function exportSupplementPdf(
           t('累计耗时 (h:min)', 'Elapsed (h:min)'),
           'Psat (mmHg)',
         ],
-        report.measuredRows.map((p) => [
+        measured.map((p) => [
           displayNumber(p.pp0, decimals.pp0),
-          displayNumber(p.pressureMmHg, decimals.pressure),
+          p.pressureMmHg === undefined ? '-' : displayNumber(p.pressureMmHg, decimals.pressure),
           displayNumber(p.uptake, decimals.uptake),
-          p.elapsed ?? '—',
-          displayNumber(p.saturationMmHg, decimals.pressure),
+          p.elapsed ?? '-',
+          p.saturationMmHg === undefined ? '-' : displayNumber(p.saturationMmHg, decimals.pressure),
         ]),
       );
     }
@@ -592,6 +617,9 @@ export async function exportSupplementPdf(
         fields([
           ...params,
           ['R²', result.rSquared],
+          ['R', result.correlation],
+          [t('斜率标准误', 'Slope standard error'), result.slopeError],
+          [t('截距标准误', 'Intercept standard error'), result.interceptError],
           [t('斜率', 'Slope'), result.slope],
           [t('截距', 'Intercept'), result.intercept],
           ...(lang
@@ -601,9 +629,11 @@ export async function exportSupplementPdf(
                   pressureRange(result.minPP0, result.maxPP0),
                 ],
                 ['b (1/mmHg)', result.bPerMmHg],
+                [t('面积误差 (m²/g)', 'Area uncertainty (m²/g)'), result.areaErrorM2G],
               ]
             : [
                 [t('厚度曲线', 'Film model'), result.thickness],
+                [t('面积校正因子', 'Area correction'), result.areaCorrection],
                 [
                   t('厚度范围 Å', 'Thickness range Å'),
                   pressureRange(result.minThicknessA, result.maxThicknessA),
@@ -634,12 +664,19 @@ export async function exportSupplementPdf(
         continue;
       }
       if (result.model === 'BET') {
+        if (result.singlePoint)
+          params.push([
+            t('单点面积 (m²/g) / 实测 P/P0', 'Single point area (m²/g) / measured P/P0'),
+            `${fmt(result.singlePoint.areaM2G)} / ${result.singlePoint.measuredPP0} (${result.singlePoint.selection})`,
+          ]);
         params.push(
           [
             t('搜索相对压力', 'Search pressure range'),
             pressureRange(result.parameters.minPP0, result.parameters.maxPP0),
           ],
           [t('分子截面积 (nm²)', 'Cross sectional area (nm²)'), result.crossSectionNm2],
+          [t('面积误差 (m²/g)', 'Area uncertainty (m²/g)'), result.areaErrorM2G],
+          ['R', result.correlation],
         );
         if (result.betsiEnabled) {
           const {
@@ -671,10 +708,17 @@ export async function exportSupplementPdf(
             t('共享转折点', 'Shared turning point'),
             result.sharedTurningPoint ? t('是', 'Yes') : t('否', 'No'),
           ],
-          [t('相对压力范围', 'Pressure range'), pressureRange(p.minPP0, p.maxPP0)],
+          [
+            t('实际相对压力范围', 'Actual pressure range'),
+            pressureRange(result.actualPressureRange[0], result.actualPressureRange[1]),
+          ],
+          [
+            t('选点 / 累计方向', 'Selection / cumulative order'),
+            `${p.rangeMode} / ${p.cumulative}`,
+          ],
           [
             t('孔径范围 (nm)', 'Pore diameter range (nm)'),
-            pressureRange(p.minDiameterNm, p.maxDiameterNm),
+            p.rangeMode === 'all' ? '≥ 0.1' : pressureRange(p.minDiameterNm, p.maxDiameterNm),
           ],
           [t('厚度模型 / 修正', 'Thickness / correction'), `${p.thickness} / ${p.correction}`],
           [
@@ -688,13 +732,35 @@ export async function exportSupplementPdf(
         );
       } else {
         params.push(
-          [t('模型核 / 算法', 'Kernel / method'), `${result.kernel.modelId} / ${result.method}`],
+          [
+            t('模型核 / 算法', 'Kernel / method'),
+            `${result.kernel.modelId} / ${result.method.replace(/^(sicope|g12)-/i, '')}`,
+          ],
           [
             t('压力选点 / 正则化选择', 'Pressure grid / regularization'),
-            `${result.pointSelection === 'opt' ? t('核压力网格自动选点', 'Automatic kernel pressure grid') : t('实测压力', 'Measured pressure')} / ${result.selection === 'opt-ls' ? t('最小二乘拐点（独立选 λ）', 'Independent least-squares corner') : result.selection}`,
+            `${result.pointSelection === 'opt' ? t('核压力网格自动选点', 'Automatic kernel pressure grid') : t('实测压力', 'Measured pressure')} / ${result.selection === 'opt-combined' ? t('最小二乘与 L 曲线组合', 'Least squares and L-curve') : result.selection}`,
           ],
           [t('相对压力范围', 'Pressure range'), pressureRange(...fittedPressureRange(result.fit))],
           [t('正则化参数 λ', 'Regularization λ'), result.lambda],
+          ...('externalSurfaceCoefficient' in result && result.externalSurfaceCoefficient !== null
+            ? [
+                [
+                  t(
+                    '外表面系数（不计孔容）',
+                    'External surface coefficient (excluded from volume)',
+                  ),
+                  result.externalSurfaceCoefficient,
+                ] as [string, number],
+              ]
+            : []),
+          ...('gridStart' in result
+            ? [
+                [
+                  t('孔宽网格起点', 'Width grid start'),
+                  `${result.gridStart}: ${result.gridMinWidthAngstrom} Å`,
+                ] as [string, string],
+              ]
+            : []),
           [t('是否收敛', 'Converged'), result.converged ? t('是', 'Yes') : t('否', 'No')],
         );
       }
@@ -705,7 +771,7 @@ export async function exportSupplementPdf(
         const points = [...result.selected].sort((a, b) => a.pp0 - b.pp0);
         const linear = points.map((p): [number, number] => [
           p.pp0,
-          p.pp0 / (p.uptake * (1 - p.pp0)),
+          p.uptake === 0 ? 0 : p.pp0 / (p.uptake * (1 - p.pp0)),
         ]);
         chart(
           [
@@ -851,7 +917,6 @@ export async function exportSupplementPdf(
     }
     doc.addPage();
     title(t('计算记录', 'Calculation Trace'));
-    if (report.sample.sam) line(`${t('原报告 SAM', 'Source SAM')}: ${report.sample.sam}`);
     if (report.sheetLocator) line(`Excel: ${report.sheetLocator}`);
     line(
       `${report.sourceFormat ?? (report.sheetLocator ? 'Excel' : report.uptakeUnit ? 'SAM' : t('原报告 PDF', 'Source PDF'))} SHA-256: ${report.sha256}`,
@@ -864,6 +929,14 @@ export async function exportSupplementPdf(
         line(
           `${t('模型核', 'Kernel')} ${result.kernel.modelId} · SHA-256: ${result.kernel.sha256}`,
         );
+    }
+    if (report.citations) {
+      title(t('证据来源', 'Evidence sources'));
+      report.citations.references.forEach((ref, i) => {
+        line(`[${i + 1}] ${ref.file} · ${ref.section} · L${ref.line}`);
+        line(`“${ref.quote}”`);
+        doc.moveDown(0.5);
+      });
     }
     const { start, count } = doc.bufferedPageRange();
     for (let i = start; i < start + count; i++) {
@@ -888,7 +961,7 @@ export async function exportSupplementPdf(
   signal?.throwIfAborted();
   const output = join(dataDir, 'workspace', 'report');
   await mkdir(output, { recursive: true });
-  const path = join(output, `sicope-supplement-${randomUUID()}.pdf`);
+  const path = join(output, `adsorption-report-${randomUUID()}.pdf`);
   await writeFile(path, bytes, { flag: 'wx' });
   return path;
 }

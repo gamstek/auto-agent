@@ -3,10 +3,10 @@ import {
   calculationOptionsSchema,
   type CalculationOptions,
 } from './contracts';
-import { stpVolumePerMmol, type Branch, type Isotherm } from './isotherm';
+import { stpVolumePerMmol, type Branch, type Isotherm, type Point } from './isotherm';
 import { loadModel, modelInfo } from './sicope/models';
 import { normalizeGas, selectAds } from './sicope/resources';
-import { fitBet } from './solvers/bet';
+import { fitBet, singlePointBet } from './solvers/bet';
 import { fitLangmuir, fitTPlot } from './solvers/linear-models';
 import { fitNldft } from './solvers/nldft';
 import { selectBetWindow } from './solvers/betsi';
@@ -37,7 +37,7 @@ export async function calculateIsotherm(
   const gas = normalizeGas(suppliedGas);
   signal?.throwIfAborted();
   const properties = await selectAds(gas, temperature, adsId, projectRoot);
-  const pointsFor = (branch: Branch) => {
+  const pointsFor = (branch: Branch): Point[] => {
     const points = branches[branch];
     if (!points.length)
       throw new Error(
@@ -50,24 +50,45 @@ export async function calculateIsotherm(
       return { ...point, uptake };
     });
   };
+  function fitPoints(method: 'bet' | 'langmuir' | 'tplot', useReportPoints?: boolean) {
+    const points = pointsFor('adsorption');
+    if (!useReportPoints) return points;
+    const chosen = points.filter((p) => p.reportUse?.[method] !== undefined);
+    if (
+      !chosen.length ||
+      branches.desorption.some((p) => (p as Point).reportUse?.[method] !== undefined)
+    )
+      throw new Error('未能唯一匹配 PDF 原选点与实测吸附支，请核对原表。');
+    return chosen;
+  }
   if (bet) {
     try {
-      const { betsi, minPP0 = betsi ? 0 : 0.045, maxPP0 = betsi ? 1 : 0.31, crossSectionNm2 } = bet;
+      const {
+        betsi,
+        minPP0 = betsi || bet.useReportPoints ? 0 : 0.045,
+        maxPP0 = betsi || bet.useReportPoints ? 1 : 0.31,
+        crossSectionNm2,
+      } = bet;
+      if (bet.useReportPoints && (betsi || bet.minPP0 !== undefined || bet.maxPP0 !== undefined))
+        throw new Error('原选点不能与 BETSI 或自定义区间同时使用。');
       assertRange(minPP0, maxPP0);
       const area = crossSectionNm2 ?? properties.crossSectionNm2;
       if (area <= 0) throw new Error('该 .ADS 未提供有效的 BET 分子横截面积。');
+      const betPoints = fitPoints('bet', bet.useReportPoints);
       results.push({
         model: 'BET' as const,
         branch: 'adsorption',
         parameters: {
-          minPP0,
-          maxPP0,
+          minPP0: bet.useReportPoints ? Math.min(...betPoints.map((p) => p.pp0)) : minPP0,
+          maxPP0: bet.useReportPoints ? Math.max(...betPoints.map((p) => p.pp0)) : maxPP0,
+          useReportPoints: !!bet.useReportPoints,
           crossSectionSource: crossSectionNm2 === undefined ? 'ads' : 'override',
         },
         properties,
+        singlePoint: singlePointBet(pointsFor('adsorption'), area),
         ...(betsi
-          ? selectBetWindow(pointsFor('adsorption'), minPP0, maxPP0, area, betsi, signal)
-          : fitBet(pointsFor('adsorption'), minPP0, maxPP0, area)),
+          ? selectBetWindow(betPoints, minPP0, maxPP0, area, betsi, signal)
+          : fitBet(betPoints, minPP0, maxPP0, area)),
       });
     } catch (error) {
       signal?.throwIfAborted();
@@ -84,7 +105,11 @@ export async function calculateIsotherm(
         model: 'Langmuir' as const,
         branch: 'adsorption',
         properties,
-        ...fitLangmuir(pointsFor('adsorption'), langmuir, properties.crossSectionNm2),
+        ...fitLangmuir(
+          fitPoints('langmuir', langmuir.useReportPoints),
+          langmuir,
+          properties.crossSectionNm2,
+        ),
       });
     } catch (e) {
       results.push({
@@ -96,16 +121,22 @@ export async function calculateIsotherm(
   }
   if (tplot) {
     try {
-      const b = results.find((r) => r.model === 'BET');
+      const b = results.find(
+        (r) => r.model === (tplot.totalArea === 'langmuir' ? 'Langmuir' : 'BET'),
+      );
       results.push({
         model: 't-Plot' as const,
         branch: 'adsorption',
         properties,
         ...fitTPlot(
-          pointsFor('adsorption'),
+          fitPoints('tplot', tplot.useReportPoints),
           tplot,
           properties.densityConversionFactor,
-          b?.model === 'BET' && b.error === undefined ? b.areaM2G : undefined,
+          typeof tplot.totalArea === 'number'
+            ? tplot.totalArea
+            : b && b.error === undefined
+              ? b.areaM2G
+              : undefined,
         ),
       });
     } catch (e) {
@@ -120,7 +151,9 @@ export async function calculateIsotherm(
       // Require real desorption measurements first; the shared point is not a substitute.
       const turningPoint =
         spec.branch === 'desorption' && branches.adsorption.length
-          ? pointsFor('adsorption').reduce((a, b) => (a.pp0 >= b.pp0 ? a : b))
+          ? pointsFor('adsorption')
+              .filter((p) => p.pp0 < 0.9998)
+              .at(-1)
           : undefined;
       const factor = properties.bjhAdsorbateFactorAngstrom[spec.branch];
       // G12's standard nitrogen fallback when the native property is absent or zero.
@@ -154,10 +187,7 @@ export async function calculateIsotherm(
       if (kernel.branch && branch && kernel.branch !== branch)
         throw new Error('选定的分支与模型文件标明的分支不一致。');
       const selected = branch ?? kernel.branch ?? 'adsorption';
-      const optSupported = ['model001', 'model002', 'model003'].includes(modelId);
-      const pointSelection = parameters.pointSelection ?? (optSupported ? 'opt' : 'measured');
-      if (pointSelection === 'opt' && !optSupported)
-        throw new Error('当前模型核尚未验证 OPT 样条反演。');
+      const pointSelection = parameters.pointSelection ?? 'opt';
       const fit = await fitNldft(kernel, pointsFor(selected), {
         ...parameters,
         pointSelection,

@@ -70,6 +70,7 @@ export function parseKernel(bytes: Uint8Array) {
         : null,
     sha256: createHash('sha256').update(bytes).digest('hex'),
     widths,
+    poreColumnCount: widths.length - Number(widths.at(-1)! > 33000),
     pressures,
     transitions: rows[2].slice(1),
     discontinuities: transitionFlags,
@@ -77,6 +78,8 @@ export function parseKernel(bytes: Uint8Array) {
     afterJump: rows[4].slice(1),
     curves,
     geometryCodes: rows[m + 5] ?? null,
+    geometry: rows[m + 5] ? 'Complex' : /Cylindr/i.test(label) ? 'Cylinder' : 'Slit',
+    areaMultiplier: rows[m + 4][0] > 1.5 ? 2 : 1,
   };
 }
 

@@ -44,7 +44,11 @@ export async function planSupplement(
     const havePoints =
       target === 'nldft'
         ? report.branches.adsorption.length >= 3 || report.branches.desorption.length >= 3
-        : report.branches[required].length >= (target === 'bet' ? 2 : 3);
+        : report.branches[required].length >=
+          (target === 'bet' ||
+          (target === 'bjh_desorption' && report.branches.adsorption.some((p) => p.pp0 < 0.9998))
+            ? 2
+            : 3);
     const reason = report.unverifiedUnitPages.length
       ? '等温线吸附量单位未得到验证。'
       : !report.sample.gas || !report.sample.temperatureK

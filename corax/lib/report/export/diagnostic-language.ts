@@ -70,8 +70,8 @@ const englishDiagnostics = new Map<string, string>([
     'The BJH fraction correction applies only to the adsorption branch.',
   ],
   [
-    'BJH 需要所选分支和压力范围内至少三个实测有效点。',
-    'BJH requires at least three valid measured points in the selected branch and pressure range.',
+    'BJH 需要所选范围内至少三个有效点（含合格的共享转折点）。',
+    'BJH requires at least three points in range, including any eligible shared turning point.',
   ],
   [
     'BJH 压力范围内有重复相对压力点，请确认选点。',
@@ -122,10 +122,6 @@ export function reportDiagnostic(message: string, language: 'zh-CN' | 'en'): str
     const name = branchNames[branch];
     if (message.startsWith('没有可计算的'))
       return `No usable ${name} data points. Confirm the isotherm branch.`;
-    if (message.includes('高压端吸附量不大于低压端'))
-      return `For the BJH ${name} branch, uptake at the high-pressure end does not exceed uptake at the low-pressure end. Check the branch and data.`;
-    if (message.includes('累计反向吸附量超过'))
-      return `Reverse uptake on the BJH ${name} branch exceeds 1% of the maximum uptake in the range. Check the branch and data.`;
   }
   const steps = /^(\d+) 个压力间隔/.exec(message)?.[1];
   if (steps) {
@@ -134,7 +130,7 @@ export function reportDiagnostic(message: string, language: 'zh-CN' | 'en'): str
       return `${subject} yielded no allocatable positive pore volume.`;
     const uptake = /累计反向吸附量为 (\S+) cm³\(STP\)\/g/.exec(message)?.[1];
     if (uptake)
-      return `${subject} showed a small reversal. Cumulative reverse uptake: ${uptake} cm³(STP)/g.`;
+      return `${subject} showed a reversal. Cumulative reverse uptake: ${uptake} cm³(STP)/g.`;
   }
   const betsi =
     /^BETSI 未找到满足条件的窗口（(\d+) 个可用点；至少 (\d+) 点、R² ≥ (\S+)、单层压力偏差 ≤ (\S+)%）。$/.exec(

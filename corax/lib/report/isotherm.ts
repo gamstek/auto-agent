@@ -1,5 +1,11 @@
 export type Branch = 'adsorption' | 'desorption';
-export type Point = { pp0: number; uptake: number; pressureMmHg?: number };
+export type Point = {
+  pp0: number;
+  uptake: number;
+  pressureMmHg?: number;
+  targetPP0?: number;
+  reportUse?: Partial<Record<'bet' | 'langmuir' | 'tplot', number>>;
+};
 export type UptakeUnit = 'cm3(STP)/g' | 'mmol/g';
 
 export type Isotherm = {

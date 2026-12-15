@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { calculationOptionsSchema, isothermSchema, modelIdSchema } from './contracts';
 import { supplementTarget } from './supplement';
 import { excelSource } from './sources/excel';
+import { recommendations } from './citations';
 
 const pdf = z.strictObject({
   type: z.literal('pdf'),
@@ -15,18 +16,20 @@ const sam = z.strictObject({
   path: z.string().min(1),
   uptakeUnit: isothermSchema.shape.uptakeUnit.describe('按仪器记录确认原始 Q 的单位。'),
 });
-const fileSource = z.discriminatedUnion('type', [sam, pdf, excelSource]);
+const fileSource = z.discriminatedUnion('type', [pdf, excelSource]);
 const source = z.discriminatedUnion('type', [
   pdf,
-  sam,
   excelSource,
   z.strictObject({ type: z.literal('isotherm'), data: isothermSchema }),
 ]);
 const output = z.strictObject({
+  recommendations: recommendations
+    .optional()
+    .describe('出具推荐报告时传入，正文和文末引用按原文自动核对编号。'),
   formats: z
-    .array(z.enum(['pdf', 'xlsx', 'csv']))
+    .array(z.enum(['pdf', 'xlsx']))
     .min(1)
-    .max(3)
+    .max(2)
     .refine((f) => new Set(f).size === f.length, '输出格式不能重复。'),
   language: z.enum(['zh-CN', 'en']).optional().describe('PDF 语言，默认中文。'),
 });
@@ -39,6 +42,7 @@ const calculations = calculationOptionsSchema
 
 export const reportInput = z
   .discriminatedUnion('action', [
+    z.strictObject({ action: z.literal('cite'), recommendations }),
     z.strictObject({ action: z.literal('evidence'), source: fileSource }),
     z.strictObject({
       action: z.literal('compare'),
@@ -50,7 +54,10 @@ export const reportInput = z
         .refine((ts) => new Set(ts.map((t) => t.id)).size === ts.length, '候选标识必须唯一。'),
     }),
     z.strictObject({ action: z.literal('plot'), source: fileSource }),
-    z.strictObject({ action: z.literal('inspect'), source: fileSource }),
+    z.strictObject({
+      action: z.literal('inspect'),
+      source: z.discriminatedUnion('type', [sam, pdf, excelSource]),
+    }),
     z.strictObject({ action: z.literal('analyze'), source, calculations }),
     z.strictObject({
       action: z.literal('export'),
@@ -101,8 +108,6 @@ export const reportInput = z
       if (new Set(bjh?.map((spec) => spec.branch)).size !== (bjh?.length ?? 0))
         fail('calculations', '同一个 BJH 补算分支只能指定一组参数。');
     }
-    if (formats.includes('csv') && req.source.type !== 'sam')
-      fail('output', '原始点 CSV 仅适用于 SAM 源文件。');
     if (req.output?.language && !formats.includes('pdf'))
       fail('output', '只有导出 PDF 时才需要指定语言。');
   });

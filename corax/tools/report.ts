@@ -3,9 +3,11 @@ import { reportInput, type ReportRequest } from '../lib/report/input';
 import { runReport } from '../lib/report/service';
 
 function startLabel(input: ReportRequest): string {
-  const formats = (values: readonly ('pdf' | 'xlsx' | 'csv')[]) =>
-    values.map((v) => ({ pdf: 'PDF', xlsx: 'Excel', csv: 'CSV' })[v]).join('、');
+  const formats = (values: readonly ('pdf' | 'xlsx')[]) =>
+    values.map((v) => ({ pdf: 'PDF', xlsx: 'Excel' })[v]).join('、');
   switch (input.action) {
+    case 'cite':
+      return '核对推荐依据及原文位置';
     case 'evidence':
       return '读取原报告证据';
     case 'compare':
@@ -33,7 +35,7 @@ function startLabel(input: ReportRequest): string {
 
 export default defineTool({
   description:
-    'evidence 读取数据覆盖、原选点和拟合量；compare 按传入的候选方案批算并返回各项证据；inspect 读取文件概要；analyze 按 calculations 计算；export 输出文件，可引用选定试算；supplement 按 targets 补算 PDF 缺项。list_models、inspect_model、list_ads 查询资源，get_points 分页读取 PDF 提取点。',
+    '从已有 SiCOPE PDF 或等温线 Excel 报告出报告，SAM 仅可 inspect。推荐时 cite 核对知识库原句并编号；evidence 取证，plot 绘制实测图，compare 批算候选，analyze 复算，export 可引用选定试算，supplement 补算 PDF 缺项。list_models、inspect_model、list_ads 查资源，get_points 分页读 PDF 点表。',
   inputSchema: reportInput,
   label: { start: startLabel },
   execute: (input, { abortSignal }) => runReport(input, abortSignal),

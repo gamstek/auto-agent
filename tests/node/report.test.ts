@@ -92,6 +92,17 @@ test('instrument tables retain printed time, continuation rows, selection marks 
 test('report contract rejects incompatible requests before file IO', () => {
   const source = { type: 'pdf', path: 'fixture.pdf' };
   for (const invalid of [
+    ...['export', 'compare', 'analyze', 'plot'].map((action) => ({
+      action,
+      source: { type: 'sam', path: 'fixture.sam', uptakeUnit: 'mmol/g' },
+      ...(action === 'export'
+        ? { output: { formats: ['pdf'] } }
+        : action === 'compare'
+          ? { trials: [{ id: 'a', calculations: { bet: {} } }] }
+          : action === 'analyze'
+            ? { calculations: { bet: {} } }
+            : {}),
+    })),
     { action: 'export', source, output: { formats: ['csv'] } },
     { action: 'analyze', source },
     { action: 'inspect', source, output: { formats: ['xlsx'] } },
@@ -209,7 +220,6 @@ test('offline SAM model comparison persists full distributions and generates a s
         sha256: source.sha256,
         summaryMetrics: [],
         uptakeUnit: source.isotherm.uptakeUnit,
-        instrument: 'SiCOPE',
       },
       results,
       undefined,
@@ -218,7 +228,7 @@ test('offline SAM model comparison persists full distributions and generates a s
     );
     assert.equal((await readFile(pdf)).subarray(0, 5).toString(), '%PDF-');
     // Make only the PDF destination unwritable. Exercise the real tool response
-    // so an error cannot hide the model comparison or the original-unit CSV.
+    // so an error cannot hide the model comparison.
     const isolated = await mkdtemp(join(tmpdir(), 'sam-export-failure-'));
     const oldConfig = process.env.AUTO_AGENT_CONFIG,
       oldRoot = process.env.AUTO_AGENT_PROJECT_ROOT;
@@ -228,17 +238,48 @@ test('offline SAM model comparison persists full distributions and generates a s
       process.env.AUTO_AGENT_CONFIG = config;
       process.env.AUTO_AGENT_PROJECT_ROOT = resolve('corax');
       await mkdir(join(isolated, 'workspace'));
+      const inputBook = await exportExcel(
+        isolated,
+        {
+          kind: 'XLSX',
+          sha256: source.sha256,
+          gas: 'N2',
+          temperatureK: 77.3,
+          unit: 'mmol/g',
+          points: source.rows,
+        },
+        [],
+      );
+      assert.ok(inputBook.reportExcel);
+      const bookSource = { type: 'xlsx' as const, path: inputBook.reportExcel };
+      await assert.rejects(
+        async () =>
+          reportTool.execute!(
+            {
+              action: 'export',
+              source: { type: 'sam', path: file, uptakeUnit: 'mmol/g' },
+              output: { formats: ['pdf'] },
+            } as never,
+            {} as never,
+          ),
+        /SAM/,
+      );
+      const reportFolder = join(isolated, 'workspace', 'report');
+      const copy = join(isolated, 'input.xlsx');
+      await writeFile(copy, await readFile(inputBook.reportExcel));
+      bookSource.path = copy;
+      await rm(reportFolder, { recursive: true, force: true });
       await writeFile(join(isolated, 'workspace', 'report'), 'block report exports');
       const output = JSON.parse(
         String(
           await reportTool.execute!(
             {
               action: 'export',
-              source: { type: 'sam', path: file, uptakeUnit: 'mmol/g' },
+              source: bookSource,
               calculations: {
                 nldft: [{ modelId: 'model001', branch: 'desorption', lambda: 0.02 }],
               },
-              output: { formats: ['pdf', 'csv'], language: 'en' },
+              output: { formats: ['pdf'], language: 'en' },
             },
             {} as never,
           ),
@@ -251,33 +292,30 @@ test('offline SAM model comparison persists full distributions and generates a s
         JSON.parse(await readFile(output.resultsPath, 'utf8')).fitUptakeUnit,
         'cm3(STP)/g',
       );
-      const csv = await readFile(output.pointsCsv, 'utf8');
-      assert.ok(csv.includes('Q (mmol/g)'));
-      assert.ok(csv.includes(`,${data[0].PP0},${data[0].Q}\r\n`));
       assert.deepEqual(
         output.artifacts.map((a: { path: string }) => a.path),
-        [output.pointsCsv, output.resultsPath],
+        [output.resultsPath],
       );
       await rm(join(isolated, 'workspace', 'report'));
       const auxiliaryDir = join(isolated, 'workspace', 'reports');
       await rm(auxiliaryDir, { recursive: true });
-      await writeFile(auxiliaryDir, 'block JSON and CSV');
+      await writeFile(auxiliaryDir, 'block JSON');
       const partial = JSON.parse(
         String(
           await reportTool.execute!(
             {
               action: 'export',
-              source: { type: 'sam', path: file, uptakeUnit: 'mmol/g' },
+              source: bookSource,
               calculations: {
                 nldft: [{ modelId: 'model001', branch: 'desorption', lambda: 0.02 }],
               },
-              output: { formats: ['csv', 'pdf', 'xlsx'], language: 'en' },
+              output: { formats: ['pdf', 'xlsx'], language: 'en' },
             },
             {} as never,
           ),
         ),
       );
-      assert.deepEqual(Object.keys(partial.exportErrors).sort(), ['csv', 'json']);
+      assert.deepEqual(Object.keys(partial.exportErrors), ['json']);
       assert.equal(partial.comparison[0].modelId, 'model001');
       assert.deepEqual(
         partial.artifacts.map((a: { path: string }) => a.path).sort(),
@@ -295,19 +333,45 @@ test('offline SAM model comparison persists full distributions and generates a s
       sample['analysis data'].unshift({ PointType: 0, PP0: 0, Q: 0 });
       sample['analysis data'][1].PP0 = 7.249144526054463e-7;
       await writeFile(file, JSON.stringify(sample));
-      const receipt = JSON.parse(
-        String(
-          await reportTool.execute!(
+      const original = await readSamIsotherm(file, 'mmol/g');
+      const legacy = await exportExcel(
+        isolated,
+        {
+          kind: 'SAM',
+          sha256: original.sha256,
+          gas: original.isotherm.gas,
+          temperatureK: original.isotherm.temperatureK,
+          unit: 'mmol/g',
+          points: original.rows,
+        },
+        [],
+      );
+      assert.ok(legacy.reportExcel);
+      await assert.rejects(
+        async () =>
+          reportTool.execute!(
             {
               action: 'export',
-              source: { type: 'sam', path: file, uptakeUnit: 'mmol/g' },
-              output: { formats: ['pdf', 'xlsx', 'csv'], language: 'en' },
+              source: { type: 'xlsx', path: legacy.reportExcel! },
+              output: { formats: ['pdf'] },
             },
             {} as never,
           ),
-        ),
+        /来自 SAM/,
       );
-      assert.equal(receipt.adsorptionCount, 1);
+      const receipt = await exportExcel(
+        isolated,
+        {
+          kind: 'XLSX',
+          sha256: original.sha256,
+          gas: original.isotherm.gas,
+          temperatureK: original.isotherm.temperatureK,
+          unit: 'mmol/g',
+          points: original.rows,
+        },
+        [],
+      );
+      assert.ok(receipt.reportExcel);
       const inspected = JSON.parse(
         String(
           await reportTool.execute!(
@@ -324,12 +388,12 @@ test('offline SAM model comparison persists full distributions and generates a s
       const excel = createRequire(resolve('corax/package.json'))('exceljs');
       const wb = new excel.Workbook();
       await wb.xlsx.readFile(receipt.reportExcel);
-      const sheet = wb.getWorksheet('实测等温线');
+      const sheet = wb.getWorksheet('导入等温线');
       assert.equal(sheet.rowCount, 26);
       assert.equal(sheet.getCell('E3').value, '7.249144526054463e-7');
       assert.equal(typeof sheet.getCell('C3').value, 'number');
       const imported = await readExcelIsotherm({ type: 'xlsx', path: receipt.reportExcel });
-      assert.equal(imported.locator.origin, 'SAM');
+      assert.equal(imported.locator.origin, 'XLSX');
       const repeat = JSON.parse(
         String(
           await reportTool.execute!(
@@ -343,8 +407,8 @@ test('offline SAM model comparison persists full distributions and generates a s
         ),
       );
       const twice = await readExcelIsotherm({ type: 'xlsx', path: repeat.reportExcel });
-      assert.equal(twice.locator.origin, 'SAM');
-      assert.equal(twice.locator.originalSha256, receipt.samSha256);
+      assert.equal(twice.locator.origin, 'XLSX');
+      assert.equal(twice.locator.originalSha256, original.sha256);
       const custom = wb.addWorksheet('独立实验');
       custom.addRow([0.1, 10]);
       const mixedPath = join(isolated, 'mixed.xlsx');
@@ -366,7 +430,7 @@ test('offline SAM model comparison persists full distributions and generates a s
       });
       assert.equal(mixed.locator.origin, 'XLSX');
       assert.equal(mixed.locator.originalSha256, mixed.sha256);
-      assert.equal(mixed.locator.workbookProvenance?.originalSha256, receipt.samSha256);
+      assert.equal(mixed.locator.workbookProvenance?.originalSha256, original.sha256);
       const pdfBook = await exportExcel(
         isolated,
         {
@@ -424,7 +488,6 @@ test('offline SAM model comparison persists full distributions and generates a s
           ),
         /第 7 页.*不能复算/,
       );
-      const original = await readSamIsotherm(file, 'mmol/g');
       assert.deepEqual(imported.isotherm, original.isotherm);
       const params = {
         nldft: [
@@ -495,42 +558,36 @@ test('offline SAM model comparison persists full distributions and generates a s
         );
       }
       assert.equal(mapped.locator.firstRow, 3);
-      assert.ok(receipt.artifacts.some((a: { path: string }) => a.path === receipt.reportExcel));
+      assert.ok(repeat.artifacts.some((a: { path: string }) => a.path === repeat.reportExcel));
       const fromPdf = JSON.parse(
         String(
           await reportTool.execute!(
             {
               action: 'export',
-              source: { type: 'pdf', path: receipt.reportPdf },
+              source: { type: 'pdf', path: pdf },
               output: { formats: ['xlsx'] },
             },
             {} as never,
           ),
         ),
       );
-      assert.match(fromPdf.exportErrors.xlsx, /没有可导出的数据/);
-      assert.equal(fromPdf.reportExcel, undefined);
-      assert.deepEqual(fromPdf.artifacts, []);
-      assert.equal(receipt.positivePressureCounts.adsorption, 0);
-      assert.match(await readFile(receipt.pointsCsv, 'utf8'), /1,adsorption,0,0/);
+      assert.deepEqual(fromPdf.exportErrors, {});
+      assert.equal(fromPdf.pointCount, 24);
+      assert.equal(fromPdf.desorptionCount, 24);
+      assert.equal(fromPdf.artifacts.length, 1);
+      assert.equal(original.isotherm.branches.adsorption.length, 0);
       const module = createRequire(resolve('corax/package.json')).resolve(
         'pdfjs-dist/legacy/build/pdf.mjs',
       );
       const { getDocument } = await import(pathToFileURL(module).href);
-      const task = getDocument({ data: new Uint8Array(await readFile(receipt.reportPdf)) });
+      const task = getDocument({ data: new Uint8Array(await readFile(partial.reportPdf)) });
       try {
         const content = await (await (await task.promise).getPage(1)).getTextContent();
         const text = content.items
           .map((item: { str?: string }) => item.str)
           .join(' ')
           .replace(/\s+/g, ' ');
-        for (const expected of [
-          'Adsorption points 1',
-          'Desorption points 24',
-          '0.1383 g',
-          'Port (SAM value) 2',
-          '2026/11/26 14:54:02',
-        ])
+        for (const expected of ['Adsorption points 0', 'Desorption points 24'])
           assert.ok(text.includes(expected), text);
       } finally {
         await task.destroy();
@@ -792,14 +849,17 @@ test('OPT refuses pressure-only fits outside pore transition coverage', async ()
   );
 });
 
-test('BJH requires three measured desorption points in range before adding the shared point', async () => {
+test('BJH counts the last eligible adsorption point in the desorption query', async () => {
   const [result] = await calculateIsotherm(
     {
       gas: 'N2',
       temperatureK: 77.3,
       uptakeUnit: 'cm3(STP)/g',
       branches: {
-        adsorption: [{ pp0: 0.99, uptake: 300 }],
+        adsorption: [
+          { pp0: 0.99, uptake: 300 },
+          { pp0: 0.9998, uptake: 310 },
+        ],
         desorption: [
           { pp0: 0.9, uptake: 220 },
           { pp0: 0.8, uptake: 150 },
@@ -811,11 +871,13 @@ test('BJH requires three measured desorption points in range before adding the s
     undefined,
     projectRoot,
   );
-  assert.match(result.error!, /三个实测有效点/);
-  assert.ok(!('distribution' in result));
+  assert.ok(result.model === 'BJH' && result.error === undefined);
+  assert.equal(result.fitPointCount, 3);
+  assert.equal(result.measuredPointCount, 2);
+  assert.equal(result.distribution[0].highPP0, 0.99);
 });
 
-test('BJH rejects negative net release and severe reversals but diagnoses small noise', () => {
+test('BJH retains pressure reversals as diagnostics and uses absolute changes in liquid volume', () => {
   const run = (uptake: number[]) =>
     fitBjh(
       uptake.map((q, i) => ({ pp0: [0.99, 0.9, 0.8, 0.7][i], uptake: q })),
@@ -823,11 +885,14 @@ test('BJH rejects negative net release and severe reversals but diagnoses small 
       0.0015468,
       0.953,
     );
-  assert.throws(() => run([300, 100, 350, 320]), /高压端吸附量不大于低压端/);
-  assert.throws(() => run([300, 100, 150, 90]), /累计反向吸附量/);
+  assert.equal(run([300, 100, 350, 320]).reversedSteps, 1);
+  assert.equal(
+    run([300, 100, 150, 90]).totalPoreVolumeCm3G,
+    run([300, 100, 50, 110]).totalPoreVolumeCm3G,
+  );
   const result = run([300, 220, 221, 100]);
   assert.equal(result.reversedSteps, 1);
-  assert.ok(result.warnings.some((warning) => warning.includes('小幅反向波动')));
+  assert.ok(result.warnings.some((warning) => warning.includes('反向波动')));
 });
 
 test('supplement PDF includes reported, blocked and pending requests beside a completed result', async () => {
@@ -1085,9 +1150,70 @@ test(
 );
 
 const pcPath = process.env.SICOPE_PC_FIXTURE;
+const regressionPdf = process.env.SICOPE_REGRESSION_PDF;
+test(
+  'report-to-report uses original fit rows and exports only freshly computed models',
+  { skip: !regressionPdf },
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'recalc-'));
+    const oldConfig = process.env.AUTO_AGENT_CONFIG,
+      oldRoot = process.env.AUTO_AGENT_PROJECT_ROOT;
+    try {
+      process.env.AUTO_AGENT_CONFIG = join(dir, 'config.json');
+      process.env.AUTO_AGENT_PROJECT_ROOT = projectRoot;
+      await writeFile(process.env.AUTO_AGENT_CONFIG, JSON.stringify({ dataDir: dir }));
+      const source = { type: 'pdf' as const, path: regressionPdf! };
+      const original = { useReportPoints: true };
+      const out = JSON.parse(
+        String(
+          await reportTool.execute!(
+            {
+              action: 'export',
+              source,
+              calculations: {
+                bet: original,
+                langmuir: original,
+                tplot: { ...original, thickness: 'harkins-jura' },
+                bjh: [{ branch: 'adsorption' }, { branch: 'desorption' }],
+              },
+              output: { formats: ['pdf', 'xlsx'], language: 'en' },
+            },
+            {} as never,
+          ),
+        ),
+      );
+      assert.deepEqual(out.exportErrors, {});
+      const [bet, lang, t, ads, des] = out.comparison;
+      assert.deepEqual([bet.fitPointCount, lang.fitPointCount, t.fitPointCount], [10, 34, 8]);
+      for (const [value, reference] of [
+        [bet.areaM2G, 322.0761],
+        [bet.areaErrorM2G, 2.5925],
+        [lang.areaM2G, 1470.5665],
+        [lang.areaErrorM2G, 253.8409],
+        [t.externalAreaM2G, 306.9307],
+        [ads.totalAreaM2G, 280.5048],
+        [des.totalAreaM2G, 283.0491],
+      ])
+        assert.ok(Math.abs(value - reference) < 0.001, `${value} vs ${reference}`);
+      assert.ok(Math.abs(t.microporeVolumeCm3G - 0.006576) < 1e-6);
+      const book = new (createRequire(resolve('corax/package.json'))('exceljs').Workbook)();
+      await book.xlsx.readFile(out.reportExcel);
+      assert.equal(book.getWorksheet('计算结果').rowCount, 6);
+      assert.equal(book.getWorksheet('原表2 BET 原报告数据'), undefined);
+      assert.ok(Math.abs(book.getWorksheet('计算结果').getCell('H3').value - 1470.5665) < 0.001);
+      assert.equal((await readFile(out.reportPdf)).subarray(0, 5).toString(), '%PDF-');
+    } finally {
+      if (oldConfig === undefined) delete process.env.AUTO_AGENT_CONFIG;
+      else process.env.AUTO_AGENT_CONFIG = oldConfig;
+      if (oldRoot === undefined) delete process.env.AUTO_AGENT_PROJECT_ROOT;
+      else process.env.AUTO_AGENT_PROJECT_ROOT = oldRoot;
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
 const modelReferences = process.env.SICOPE_MODEL_REFERENCE_DIR;
 test(
-  'three SiCOPE exports: independent BJH bins and automatic DFT fits match printed references',
+  'three SiCOPE exports: BJH bins and OPT fits with the printed regularization match references',
   { skip: !modelReferences },
   async () => {
     const files = await readdir(modelReferences!);
@@ -1099,14 +1225,20 @@ test(
       const file = files.find((f) => f.includes(tag) && /\.pdf$/i.test(f));
       assert.ok(file);
       const report = await readReport(join(modelReferences!, file));
-      const [ads, des, fit] = await calculateIsotherm(
+      const lambda = Number(
+        /正则化参数：\s*([\d.]+)/.exec(
+          report.printed.dftSettings.find((f) => f.text.includes('正则化参数'))!.text,
+        )?.[1],
+      );
+      assert.equal(lambda, 100);
+      const [ads, des, fit, scan] = await calculateIsotherm(
         { ...report.sample, branches: report.branches, uptakeUnit: 'cm3(STP)/g' },
         {
           bjh: [
             { branch: 'adsorption', thickness },
             { branch: 'desorption', thickness },
           ],
-          nldft: [{ modelId }],
+          nldft: [{ modelId, lambda }, { modelId }],
         },
         undefined,
         projectRoot,
@@ -1143,6 +1275,24 @@ test(
       );
       assert.equal(fit.pointSelection, 'opt');
       assert.equal(fit.lambda, 100);
+      assert.ok(scan.model === 'NLDFT' && scan.error === undefined && 'scan' in scan && scan.scan);
+      assert.equal(scan.scan.leastSquaresLogLambda, 2);
+      assert.equal(scan.selection, 'opt-combined');
+      assert.equal(scan.candidates.length, 14);
+      assert.equal(scan.lambda, lambda);
+      assert.equal(
+        scan.scan.curveLogLambda,
+        { model001: Math.log10(0.2), model002: -0.5, model003: 0 }[modelId],
+      );
+      assert.deepEqual(scan.fit, fit.fit);
+      assert.deepEqual(scan.distribution, fit.distribution);
+      assert.equal(scan.lambda, 10 ** scan.scan.logLambda);
+      const repeated = await fitNldft(
+        await loadModel(modelId, projectRoot),
+        report.branches.adsorption,
+        { pointSelection: 'opt', lambda: scan.lambda },
+      );
+      assert.equal(repeated.rmse, scan.rmse);
       const at2 = fit.distribution.find((p) => p.widthAngstrom === 20);
       assert.ok(at2);
       assert.equal(
@@ -1175,6 +1325,15 @@ test(
   { skip: !pcPath },
   async () => {
     const report = await readReport(pcPath!);
+    const [originalBet] = await calculateIsotherm(
+      { ...report.sample, branches: report.branches, uptakeUnit: 'cm3(STP)/g' },
+      { bet: { useReportPoints: true } },
+      undefined,
+      projectRoot,
+    );
+    assert.ok(originalBet.model === 'BET' && originalBet.error === undefined);
+    assert.equal(originalBet.fitPointCount, 5);
+    assert.ok(Math.abs(originalBet.areaM2G! - 1786.7436) < 0.001);
     const { plan, options } = await planSupplement(
       report,
       ['bet', 'bjh_adsorption', 'bjh_desorption', 'nldft'],

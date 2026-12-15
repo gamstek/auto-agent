@@ -16,6 +16,7 @@ import { ChatToolGroup } from '../ChatToolGroup/ChatToolGroup';
 import { ChatProgress } from '../ChatProgress/ChatProgress';
 import { ProcessingLabel } from '../ProcessingLabel/ProcessingLabel';
 import { chatEntries } from '../../lib/chat-entries';
+import { reportEvidenceNote } from '../../lib/report-evidence';
 import { ChatImagePreview } from '../ChatImagePreview/ChatImagePreview';
 import { messageMedia } from '../../lib/chat-media-items';
 import { toolLocalFiles } from '../../lib/local-files';
@@ -74,6 +75,16 @@ export const ChatMessage = memo(
             .map(({ index }) => index)
         : [],
     );
+    const finalAnswer = finalText.size
+      ? textParts
+          .filter(({ index }) => finalText.has(index))
+          .map(({ part }) => part.text)
+          .join('\n\n')
+      : text;
+    const evidenceNote =
+      message.role === 'assistant' && complete && finalAnswer
+        ? reportEvidenceNote(message.parts, finalAnswer)
+        : '';
     const hasProcess =
       message.parts.some((part) =>
         ['reasoning', 'dynamic-tool', 'authorization'].includes(part.type),
@@ -272,16 +283,12 @@ export const ChatMessage = memo(
               </div>
             )}
           {linkError && <p role="alert">{linkError}</p>}
+          {evidenceNote && <div className="chat-entry chat-evidence-note">{evidenceNote}</div>}
           {message.role === 'assistant' && complete && text && (
             <ResponseActions
               message={{
                 id: `${sessionId}:${message.id}`,
-                content: finalText.size
-                  ? textParts
-                      .filter(({ index }) => finalText.has(index))
-                      .map(({ part }) => part.text)
-                      .join('\n\n')
-                  : text,
+                content: evidenceNote ? `${finalAnswer}\n\n${evidenceNote}` : finalAnswer,
               }}
             />
           )}
