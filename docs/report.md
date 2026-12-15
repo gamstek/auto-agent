@@ -2,7 +2,7 @@
 
 ## 推荐依据
 
-模型依据实测点和资料给出推荐时，`cite` 可只读校验 `recommendations`，也可直接在导出时传 `output.recommendations`。每项含 `decision`、`basis` 和 `sources: [{file,line,quote}]`。`line` 从 1 起算，`quote` 是随包知识库该行的连续正文。程序按首次引用编号并去重；适用性、样品定位和解释由模型负责。正文引用与末尾清单共用同一份回执。资料更新后应重新取证，不能沿用旧行号。
+模型依据实测点和资料给出推荐时，`cite` 可只读校验 `recommendations`，也可直接在导出时传 `output.recommendations`。每项含 `decision`、`basis` 和 `sources: [{file,line,section}]`。`line` 从 1 起算，工具直接读取正文。`section` 可选，填写时核对规则 ID、小节号或标题；`keyword` 可选，用唯一短语定位句子或表格单元。显式提供 `quote` 时仍逐字校验。程序按首次引用编号并去重；适用性、样品定位和解释由模型负责。资料更新后应重新取证，不能沿用旧行号。
 
 Excel 的概要、等温线表和线性/对数图参照实验报告组织，图由实测点绘制；额外保留精度点表和来源定位。纯转表的原页文字会略去设备标识与路径。样例的工作表名称和模型组合不决定新报告计算哪些项目。
 

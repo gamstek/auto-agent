@@ -78,6 +78,21 @@ const advice = {
   basis: 'Page 4: Q(1-p) decreases at the last point.',
   sources: [source],
 };
+test('DFT-001: extract the original line without transcribing the formula or punctuation', async () => {
+  const ref = { file: 'MASTER_KB.md' as const, line: 311, section: 'DFT-001' };
+  const lookup = (extra: Partial<typeof ref> & { quote?: string; keyword?: string } = {}) =>
+    resolveCitations([{ ...advice, sources: [{ ...ref, ...extra }] }], root);
+  const result = await lookup();
+  assert.match(result.references[0].quote, /主峰位于核有效孔宽内部/);
+  assert.equal(
+    (await lookup({ keyword: '低压对数坐标' })).references[0].quote,
+    result.references[0].quote,
+  );
+  await assert.rejects(lookup({ section: 'DFT-002' }), /所属章节/);
+  await assert.rejects(lookup({ keyword: '孔宽度?部' }), /无法唯一定位/);
+  await assert.rejects(lookup({ quote: '主峰位于核有效孔宽度?部' }), /不符/);
+  await assert.rejects(lookup({ line: 312 }), /正文/);
+});
 test('numbered evidence is tied to an actual section, deduplicated and checked before delivery', async () => {
   const result = await resolveCitations([advice, advice], root);
   assert.equal(result.references.length, 1);

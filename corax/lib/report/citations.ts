@@ -20,7 +20,27 @@ const citation = z.strictObject({
   ]),
   page: z.number().int().positive().optional().describe('标准 PDF 必填页码，line 为页内行号'),
   line: z.number().int().positive().describe('原文所在行，从 1 开始'),
-  quote: z.string().trim().min(4).max(320).describe('该行内的连续原文，保留公式、标点和 Markdown'),
+  section: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe('推荐填写规则 ID（如 DFT-001）或小节号（如 1.1），工具核对章节并提取原文。'),
+  keyword: z
+    .string()
+    .trim()
+    .min(2)
+    .max(80)
+    .optional()
+    .describe('可选：用该行内唯一的短关键词定位原句，长行请提供。'),
+  quote: z
+    .string()
+    .trim()
+    .min(4)
+    .max(320)
+    .optional()
+    .describe('通常省略，由工具提取。仅在核验已有逐字引文时填写。'),
 });
 export const recommendations = z
   .array(
@@ -49,7 +69,7 @@ export async function resolveCitations(
   const conclusions = [];
   for (const { decision, basis, sources } of recommendations.parse(items)) {
     const numbers = new Set<number>();
-    for (const { file, line, quote, page } of sources) {
+    for (const { file, line, quote: supplied, page, section: expected, keyword } of sources) {
       if (file.endsWith('.pdf') !== !!page) throw new Error('只有标准 PDF 引用需要指定页码。');
       const key = `${file}:${page ?? 0}`;
       if (!files.has(key)) {
@@ -80,8 +100,10 @@ export async function resolveCitations(
         }
       }
       const lines = files.get(key)!;
-      if (!lines[line - 1]?.includes(quote) || /^#/.test(lines[line - 1]))
-        throw new Error(`引文与 ${file}:${line} 正文不符，请核对原句。`);
+      const body = lines[line - 1]?.trim();
+      const location = `${file}${page ? ` 第 ${page} 页` : ''}:${line}`;
+      if (!body || /^#|^```|^[|\s:-]+$/.test(body))
+        throw new Error(`引文与 ${location} 正文不符，请选取有内容的正文行。`);
       const section = page
         ? `第 ${page} 页`
         : (lines
@@ -89,6 +111,30 @@ export async function resolveCitations(
             .reverse()
             .find((s) => /^#{1,6} /.test(s))
             ?.replace(/^#+\s+|`/g, '') ?? '');
+      if (expected) {
+        const id = section.match(/\b[A-Z]+-\d+\b/)?.[0];
+        const number = section.match(/^\d+(?:\.\d+)*/)?.[0];
+        if (![id, number, section].includes(expected.replace(/^§\s*/, '')))
+          throw new Error(`${location} 所属章节为 ${section}，与 ${expected} 不符。`);
+      }
+      if (supplied && !body.includes(supplied))
+        throw new Error(`引文与 ${location} 正文不符。可省略 quote，按行提取。`);
+      let quote = supplied ?? body.replace(/^(?:[-*+] |\d+\. )\s*/, '');
+      if (keyword) {
+        const at = quote.indexOf(keyword);
+        if (at < 0 || at !== quote.lastIndexOf(keyword))
+          throw new Error(`${location} 无法唯一定位关键词，请核对或换用更具体的短语。`);
+        if (!supplied) {
+          const start = quote.slice(0, at).search(/[^。！？；|]*$/u);
+          const end = at + keyword.length;
+          const next = quote.slice(end).search(/[。！？；|]/u);
+          quote = quote
+            .slice(start, next < 0 ? undefined : end + next + (quote[end + next] === '|' ? 0 : 1))
+            .trim();
+        }
+      }
+      if (!quote || quote.length > 320)
+        throw new Error(`${location} 请用 keyword 定位短句或提供不超过 320 字的连续原文。`);
       const index = references.findIndex(
         (r) => r.file === file && r.section === section && r.line === line && r.quote === quote,
       );
