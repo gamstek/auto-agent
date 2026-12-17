@@ -51,11 +51,45 @@ export async function ingestLlmWiki(
   progress: (value: KnowledgeProgress) => void = () => {},
 ): Promise<KnowledgeReport> {
   progress({ phase: 'discovering', total: 0, completed: 0 });
-  const { documents, ignored, ignoredCount, ignoredTruncated } = await discoverKnowledge(
+  return compileKnowledge(
     config,
-    sourceId,
+    await discoverKnowledge(config, sourceId, signal),
     signal,
+    progress,
   );
+}
+
+export async function ingestKnowledgeText(config: AppConfig, text: string, signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (!text.trim() || Buffer.byteLength(text) > 1024 * 1024 || text.includes('\0'))
+    throw new Error('请提供不超过 1 MiB 的非空纯文本');
+  const sha256 = createHash('sha256').update(text).digest('hex');
+  const id = createHash('sha256').update(`chat-text:${sha256}`).digest('hex');
+  // The compiler already stores immutable originals; no second user-editable file is needed.
+  return compileKnowledge(
+    config,
+    {
+      documents: [{ id, sha256, text, name: `聊天录入-${sha256.slice(0, 12)}.md` }],
+      ignored: [],
+      ignoredCount: 0,
+      ignoredTruncated: false,
+    },
+    signal,
+    () => {},
+  );
+}
+
+async function compileKnowledge(
+  config: AppConfig,
+  {
+    documents,
+    ignored,
+    ignoredCount,
+    ignoredTruncated,
+  }: Awaited<ReturnType<typeof discoverKnowledge>>,
+  signal: AbortSignal,
+  progress: (value: KnowledgeProgress) => void,
+): Promise<KnowledgeReport> {
   const completed: IngestResult[] = [];
   let source: string | undefined;
   const reportProgress = (phase: KnowledgeProgress['phase']) =>

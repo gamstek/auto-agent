@@ -43,13 +43,50 @@ export const calculationInputSchema = isothermSchema
   })
   .strip();
 
+const dubinin = { ...pressureRange, beta: z.number().positive().optional() };
+const exponent = z.number().min(1).max(4);
 export const calculationOptionsSchema = z.object({
+  hk: z
+    .strictObject({
+      poreGeometry: z.int().min(0).max(2).optional().describe('0 狭缝，1 SF 圆柱，2 球形'),
+      currentAdsorbent: z
+        .int()
+        .min(0)
+        .max(4)
+        .optional()
+        .describe('0 磷酸铝，1 硅铝酸盐，2 Ross/Olivier 碳，3 原始 HK 碳，4 沸石'),
+      // Model providers require a single items schema, not draft-7 tuple arrays.
+      isothermRange: z.array(pressure).length(2).optional().describe('相对压力 [下限, 上限]'),
+      applyChengYangCorrection: z.boolean().optional(),
+      HKRangeStart: pressure.optional(),
+      HKRangeEnd: pressure.optional(),
+    })
+    .optional(),
+  dr: z.strictObject(dubinin).optional(),
+  da: z
+    .strictObject({
+      ...dubinin,
+      exponent: exponent.optional().describe('固定指数；省略时自动寻优'),
+      fallbackExponent: exponent.optional().describe('自动寻优失效时的固定指数，默认 2'),
+    })
+    .optional(),
   langmuir: z
     .strictObject({
       ...pressureRange,
       useReportPoints: reportPoints,
       minPressureMmHg: z.number().nonnegative().optional(),
       maxPressureMmHg: z.number().positive().optional(),
+      isothermRangeMmHg: z
+        .array(z.number().nonnegative())
+        .length(2)
+        .refine((range) => range[1] > 0, '等温线压力上限必须为正。')
+        .optional()
+        .describe('独立等温线绝对压力范围，与 mmHg 拟合范围取交集。仅在已知时提供。'),
+      excludeAdsorptionPoints: z
+        .array(z.int().min(1).max(2000))
+        .max(2000)
+        .optional()
+        .describe('明确排除的吸附支点号，按筛选前原序从 1 开始。'),
       saturationMmHg: z.number().positive().optional(),
     })
     .optional(),
@@ -72,6 +109,12 @@ export const calculationOptionsSchema = z.object({
     .object({
       ...pressureRange,
       crossSectionNm2: z.number().positive().max(10).optional(),
+      surfaceAreaCalThresholdValue: z
+        .union([z.number().positive().lt(1), z.literal('rouquerol')])
+        .optional()
+        .describe(
+          '单点 BET 目标相对压力，默认 0.30；rouquerol 取吸附支 Q(1-P/P0) 首个严格局部极大值。',
+        ),
       useReportPoints: reportPoints,
       betsi: z
         .object({
@@ -89,6 +132,12 @@ export const calculationOptionsSchema = z.object({
       z
         .object({
           modelId: modelIdSchema,
+          geometry: z
+            .union([z.literal(0), z.literal(1), z.literal(3)])
+            .optional()
+            .describe(
+              '按实体核自动绑定：0 狭缝，1 圆柱，3 混合。显式指定时必须一致。modelQ002 的 maxPP0 上限为 0.989。',
+            ),
           pointSelection: z
             .enum(['measured', 'opt'])
             .optional()

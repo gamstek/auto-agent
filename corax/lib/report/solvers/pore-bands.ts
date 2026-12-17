@@ -1,6 +1,8 @@
+export const defaultPoreEdgesNm = [0.7, 1, 2, 5, 10, 50];
+
 export function sumPoreBands(
   distribution: readonly { widthAngstrom: number; poreVolumeCm3G: number }[],
-  edges = [1, 2, 5, 10, 20, 100],
+  edges = defaultPoreEdgesNm,
 ) {
   if (edges.some((edge, i) => !(edge > (edges[i - 1] ?? 0))))
     throw new Error('孔宽分段边界必须严格递增。');
@@ -10,7 +12,10 @@ export function sumPoreBands(
     const lower = edges[i - 1] ?? 0;
     const volumeCm3G = distribution.reduce((sum, bin) => {
       const width = bin.widthAngstrom / 10;
-      return width >= lower && width < upper ? sum + bin.poreVolumeCm3G : sum;
+      // Include the micropore cutoff in the cumulative volume through 2 nm.
+      const closedEdge = (width === 2 || width === 50) && edges.includes(width);
+      const inside = closedEdge ? upper === width : width >= lower && width < upper;
+      return inside ? sum + bin.poreVolumeCm3G : sum;
     }, 0);
     cumulativeCm3G += volumeCm3G;
     return {

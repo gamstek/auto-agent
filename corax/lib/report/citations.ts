@@ -20,6 +20,15 @@ const citation = z.strictObject({
   ]),
   page: z.number().int().positive().optional().describe('标准 PDF 必填页码，line 为页内行号'),
   line: z.number().int().positive().describe('原文所在行，从 1 开始'),
+  explanation: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe(
+      '用一句通俗的话说明这条规则适用于什么条件、对当前选择有何影响。勿复述接口或抄公式。与原文分开展示。',
+    ),
   section: z
     .string()
     .trim()
@@ -33,7 +42,7 @@ const citation = z.strictObject({
     .min(2)
     .max(80)
     .optional()
-    .describe('可选：用该行内唯一的短关键词定位原句，长行请提供。'),
+    .describe('可选：需要节选时使用正文行内唯一的短语，整行或整行表格无需传入。'),
   quote: z
     .string()
     .trim()
@@ -65,11 +74,27 @@ export async function resolveCitations(
   localLibrary?: string,
 ) {
   const files = new Map<string, string[]>();
-  const references: { file: string; section: string; line: number; quote: string }[] = [];
+  const references: {
+    file: string;
+    section: string;
+    line: number;
+    quote: string;
+    table?: string;
+    explanation?: string;
+    context?: string;
+  }[] = [];
   const conclusions = [];
   for (const { decision, basis, sources } of recommendations.parse(items)) {
     const numbers = new Set<number>();
-    for (const { file, line, quote: supplied, page, section: expected, keyword } of sources) {
+    for (const {
+      file,
+      line,
+      quote: supplied,
+      page,
+      section: expected,
+      keyword,
+      explanation,
+    } of sources) {
       if (file.endsWith('.pdf') !== !!page) throw new Error('只有标准 PDF 引用需要指定页码。');
       const key = `${file}:${page ?? 0}`;
       if (!files.has(key)) {
@@ -133,12 +158,39 @@ export async function resolveCitations(
             .trim();
         }
       }
-      if (!quote || quote.length > 320)
+      // A complete GFM row only renders as a table with its original header.
+      // Never infer column names from the model's description or a partial quote.
+      let table: string | undefined;
+      if (!page && quote === body && /^\|.*\|$/.test(body)) {
+        let header = line - 1;
+        while (header > 0 && lines[header - 1].trim().startsWith('|')) header--;
+        const divider = lines[header + 1]?.trim();
+        if (header + 1 < line - 1 && divider && /^\|(?:\s*:?-+:?\s*\|)+$/.test(divider)) {
+          table = [lines[header].trim(), divider, body].join('\n');
+        }
+      }
+      // The model-supplied quote limit does not apply to a row read from disk.
+      if (!quote || quote.length > 2048)
         throw new Error(`${location} 请用 keyword 定位短句或提供不超过 320 字的连续原文。`);
       const index = references.findIndex(
         (r) => r.file === file && r.section === section && r.line === line && r.quote === quote,
       );
-      numbers.add(index >= 0 ? index + 1 : references.push({ file, line, section, quote }));
+      const context = !page && body.startsWith('|') ? body.split('|')[1]?.trim() : undefined;
+      if (index >= 0) {
+        if (explanation) references[index].explanation ??= explanation;
+        numbers.add(index + 1);
+      } else
+        numbers.add(
+          references.push({
+            file,
+            line,
+            section,
+            quote,
+            ...(table && { table }),
+            ...(context && { context }),
+            ...(explanation && { explanation }),
+          }),
+        );
     }
     conclusions.push({ decision, basis, markers: [...numbers].map((n) => `[${n}]`).join('') });
   }

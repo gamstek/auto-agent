@@ -345,6 +345,30 @@ export function KnowledgeWorkspace({
             id={`${tabId}-files-content`}
             aria-labelledby={`${tabId}-files`}
           >
+            {(pages.some((p) => p.chatSource) || nextOffset !== null) && (
+              <section className="knowledge-source-card" aria-label="聊天录入">
+                <h2>聊天录入</h2>
+                <p className="knowledge-source-help">
+                  选择已发布的笔记查看内容。更新时，在聊天中指定要补充的原文。
+                </p>
+                <ul>
+                  {pages
+                    .filter((p) => p.chatSource)
+                    .map((page) => (
+                      <li key={page.path}>
+                        <Button type="button" variant="subtle" onClick={() => select(page)}>
+                          {page.title}
+                        </Button>
+                      </li>
+                    ))}
+                </ul>
+                {nextOffset !== null && (
+                  <Button type="button" variant="subtle" disabled={paging} onClick={onMore}>
+                    继续加载来源
+                  </Button>
+                )}
+              </section>
+            )}
             <KnowledgeSources
               sources={sources}
               snapshot={snapshot}

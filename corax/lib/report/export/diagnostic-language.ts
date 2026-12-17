@@ -1,4 +1,73 @@
 const englishDiagnostics = new Map<string, string>([
+  [
+    '半孔容位置不唯一，无法确定中值孔径。',
+    'Multiple half-volume crossings; median width indeterminate.',
+  ],
+  [
+    '首点累计孔容超过半孔容，仅能给出中值孔径上限。',
+    'The first point exceeds half volume. Only an upper bound is available.',
+  ],
+  [
+    '累计孔容存在下降段，请核对吸附支。',
+    'Cumulative volume decreases. Check the adsorption branch.',
+  ],
+  [
+    '该气体或温度缺少 HK 吸附质势能参数。',
+    'HK parameters are unavailable for this gas or temperature.',
+  ],
+  ['SF 圆柱孔级数未收敛。', 'The SF cylinder series did not converge.'],
+  [
+    '孔宽超出 HK 求解范围，请缩小压力上限。',
+    'Width outside the HK solver range. Lower the pressure limit.',
+  ],
+  ['请核对 HK 相对压力区间。', 'Check the HK relative pressure range.'],
+  ['HK 孔宽重复，请检查压力点。', 'Duplicate HK widths. Check pressure points.'],
+  ['HK 微分孔容超出有效范围。', 'Invalid differential HK volume.'],
+  ['HK 区间内可反解孔宽的点不足两个。', 'Fewer than two solvable points in the HK range.'],
+  ['请核对微孔拟合相对压力区间。', 'Check the relative pressure range for micropore fitting.'],
+  ['微孔拟合结果超出有效范围。', 'Micropore results outside the valid range.'],
+  [
+    '原选点与指定压力区间或排除点不能同时使用。',
+    'Original point selection conflicts with pressure limits or exclusions.',
+  ],
+  [
+    'Langmuir 只能指定一种压力区间。',
+    'Choose either absolute or relative pressure limits for Langmuir.',
+  ],
+  [
+    '请核对 Langmuir 压力范围与分子横截面积。',
+    'Check Langmuir pressure limits and molecular cross section.',
+  ],
+  [
+    'Langmuir 等温线范围与拟合范围没有有效交集。',
+    'Langmuir fit and isotherm windows do not overlap.',
+  ],
+  [
+    'Langmuir 需要绝对压力（mmHg）或已确认的饱和压力。',
+    'Langmuir requires absolute pressure (mmHg) or confirmed saturation pressure.',
+  ],
+  ['Langmuir 选点的压力和吸附量不能为零。', 'Langmuir requires nonzero pressure and uptake.'],
+  [
+    'Langmuir 斜率或截距非正，不能报告物理有效的单层容量。',
+    'Non-positive slope or intercept: no valid Langmuir monolayer capacity.',
+  ],
+  [
+    't-Plot 选点不足 4 个，无法充分检验线性区间。',
+    'Fewer than four t-Plot points; linearity is not established.',
+  ],
+  ['t-Plot 相关系数低于 0.995，请核对线性区间。', 't-Plot R below 0.995. Check the fit window.'],
+  [
+    '未找到明确的 Rouquerol 局部极大值，未计算单点面积。',
+    'No distinct Rouquerol peak. Single-point area unavailable.',
+  ],
+  [
+    'Rouquerol 首个极大值点不在多点 BET 选点中。',
+    'First Rouquerol peak outside the selected BET points.',
+  ],
+  [
+    'modelQ002 的相对压力上限不得超过 0.989。',
+    'modelQ002 requires an upper relative pressure limit of 0.989 or less.',
+  ],
   ['等温线吸附量单位未得到验证。', 'The isotherm uptake unit has not been verified.'],
   ['报告缺少实验气体或温度。', 'The report is missing the experimental gas or temperature.'],
   [
@@ -115,7 +184,31 @@ const branchNames = { 吸附: 'adsorption', 脱附: 'desorption' } as const;
 export function reportDiagnostic(message: string, language: 'zh-CN' | 'en'): string {
   if (language === 'zh-CN' || !/\p{Script=Han}/u.test(message)) return message;
   const fixed = englishDiagnostics.get(message);
+  if (message.startsWith('对微孔材料，Langmuir'))
+    return 'For microporous materials this apparent monolayer estimate cannot replace BET area.';
   if (fixed) return fixed;
+  const codes: Record<string, string> = {
+    '60046': 'Missing affinity coefficient.',
+    '60051': 'Cheng-Yang requires four distinct pressures.',
+    '60052': 'Cheng-Yang requires positive Qm and Langmuir R above 0.98.',
+    '60053': 'Qm must exceed the maximum uptake.',
+    '60054': 'Cheng-Yang correction produces non-increasing widths.',
+  };
+  const code = message.split('：')[0];
+  if (Object.hasOwn(codes, code)) return `${code}: ${codes[code]}`;
+  const fallback = /^60044：自动指数 (\S+)，改用固定指数 (\S+)。/.exec(message);
+  if (fallback)
+    return `60044: Automatic exponent ${fallback[1] === '无解' ? 'unavailable' : fallback[1]}; using fixed n = ${fallback[2]}.`;
+  if (message.startsWith('排除点必须'))
+    return 'Use unique, valid adsorption point numbers starting at 1.';
+  if (message.includes('低压点低于势能'))
+    return `${message.split(' ')[0]} low-pressure points outside the potential range.`;
+  if (message.includes('个不同压力的正吸附量点'))
+    return `${message.slice(0, 2)} requires at least ${message.match(/\d+/)?.[0]} distinct pressures with positive uptake.`;
+  if (message.includes('拟合斜率非负'))
+    return `${message.slice(0, 2)} slope must be negative to calculate energy.`;
+  if (message.includes('的孔形编号应为'))
+    return `${message.split(' ')[0]} requires geometry ${message.split(' ').at(-1)?.replace('。', '')}.`;
   const branch = /^(?:没有可计算的|BJH )(吸附|脱附)支/.exec(message)?.[1] as
     keyof typeof branchNames | undefined;
   if (branch) {

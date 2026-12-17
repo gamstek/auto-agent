@@ -7,14 +7,13 @@ import { recommendations } from './citations';
 const pdf = z.strictObject({
   type: z.literal('pdf'),
   path: z.string().min(1),
-  expectedSamName: z.string().min(1).optional(),
+  expectedSamName: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('仅核对用户提供的文件名与 PDF 印刷记录，无需查找文件。'),
   expectedPort: z.number().int().positive().optional(),
   adsorptionPointCount: z.number().int().nonnegative().optional(),
-});
-const sam = z.strictObject({
-  type: z.literal('sam'),
-  path: z.string().min(1),
-  uptakeUnit: isothermSchema.shape.uptakeUnit.describe('按仪器记录确认原始 Q 的单位。'),
 });
 const fileSource = z.discriminatedUnion('type', [pdf, excelSource]);
 const source = z.discriminatedUnion('type', [
@@ -32,11 +31,15 @@ const output = z.strictObject({
     .max(2)
     .refine((f) => new Set(f).size === f.length, '输出格式不能重复。'),
   language: z.enum(['zh-CN', 'en']).optional().describe('PDF 语言，默认中文。'),
+  pdfFitDetails: z
+    .boolean()
+    .optional()
+    .describe('仅当用户明确要求在 PDF 中提供等温线逐点拟合明细时设为 true，默认省略。'),
 });
 const calculations = calculationOptionsSchema
   .strict()
   .refine(
-    (c) => !!(c.bet || c.bjh || c.nldft || c.langmuir || c.tplot),
+    (c) => !!(c.bet || c.bjh || c.nldft || c.langmuir || c.tplot || c.hk || c.dr || c.da),
     '请指定至少一种计算方法；只读取数据时省略 calculations。',
   );
 
@@ -56,7 +59,7 @@ export const reportInput = z
     z.strictObject({ action: z.literal('plot'), source: fileSource }),
     z.strictObject({
       action: z.literal('inspect'),
-      source: z.discriminatedUnion('type', [sam, pdf, excelSource]),
+      source: fileSource,
     }),
     z.strictObject({ action: z.literal('analyze'), source, calculations }),
     z.strictObject({
@@ -96,6 +99,8 @@ export const reportInput = z
       fail('calculations', '导出时引用已有试算或指定计算参数，不能同时使用。');
     if (req.action === 'supplement' && req.calculations) {
       const { bet, nldft, bjh } = req.calculations;
+      if (req.calculations.hk || req.calculations.dr || req.calculations.da)
+        fail('calculations', 'HK、DR 和 DA 请用 analyze 或 export 指定复算。');
       if (req.calculations.langmuir || req.calculations.tplot)
         fail('calculations', 'Langmuir 和 t-Plot 请用 analyze 或 export 指定复算。');
       if (bet && !req.targets.includes('bet'))

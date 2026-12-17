@@ -11,7 +11,10 @@ import { fitLangmuir, fitTPlot } from './solvers/linear-models';
 import { fitNldft } from './solvers/nldft';
 import { selectBetWindow } from './solvers/betsi';
 import { fitBjh } from './solvers/bjh';
+import { fitDubinin } from './solvers/dubinin';
+import { fitHk } from './solvers/hk';
 import { sumPoreBands } from './solvers/pore-bands';
+import { dftDiagnostics } from './solvers/dft-diagnostics';
 
 function assertRange(min?: number, max?: number) {
   if (min !== undefined && max !== undefined && min >= max)
@@ -31,8 +34,9 @@ export async function calculateIsotherm(
     branches,
     uptakeUnit,
   } = calculationInputSchema.parse(data);
-  const { bet, bjh, nldft, adsId, langmuir, tplot } = calculationOptionsSchema.parse(options);
-  if (!bet && !bjh && !nldft && !langmuir && !tplot) return [];
+  const { bet, bjh, nldft, adsId, langmuir, tplot, hk, dr, da } =
+    calculationOptionsSchema.parse(options);
+  if (!bet && !bjh && !nldft && !langmuir && !tplot && !hk && !dr && !da) return [];
   const results = [];
   const gas = normalizeGas(suppliedGas);
   signal?.throwIfAborted();
@@ -59,7 +63,7 @@ export async function calculateIsotherm(
       branches.desorption.some((p) => (p as Point).reportUse?.[method] !== undefined)
     )
       throw new Error('未能唯一匹配 PDF 原选点与实测吸附支，请核对原表。');
-    return chosen;
+    return method === 'langmuir' ? points : chosen;
   }
   if (bet) {
     try {
@@ -75,6 +79,20 @@ export async function calculateIsotherm(
       const area = crossSectionNm2 ?? properties.crossSectionNm2;
       if (area <= 0) throw new Error('该 .ADS 未提供有效的 BET 分子横截面积。');
       const betPoints = fitPoints('bet', bet.useReportPoints);
+      const singlePoint = singlePointBet(
+        pointsFor('adsorption'),
+        area,
+        bet.surfaceAreaCalThresholdValue,
+      );
+      const multi = betsi
+        ? selectBetWindow(betPoints, minPP0, maxPP0, area, betsi, signal)
+        : fitBet(betPoints, minPP0, maxPP0, area);
+      if (bet.surfaceAreaCalThresholdValue === 'rouquerol') {
+        if (!singlePoint)
+          multi.warnings.push('未找到明确的 Rouquerol 局部极大值，未计算单点面积。');
+        else if (!multi.selected.some((p) => p.pp0 === singlePoint.measuredPP0))
+          multi.warnings.push('Rouquerol 首个极大值点不在多点 BET 选点中。');
+      }
       results.push({
         model: 'BET' as const,
         branch: 'adsorption',
@@ -85,10 +103,8 @@ export async function calculateIsotherm(
           crossSectionSource: crossSectionNm2 === undefined ? 'ads' : 'override',
         },
         properties,
-        singlePoint: singlePointBet(pointsFor('adsorption'), area),
-        ...(betsi
-          ? selectBetWindow(betPoints, minPP0, maxPP0, area, betsi, signal)
-          : fitBet(betPoints, minPP0, maxPP0, area)),
+        singlePoint,
+        ...multi,
       });
     } catch (error) {
       signal?.throwIfAborted();
@@ -137,10 +153,41 @@ export async function calculateIsotherm(
             : b && b.error === undefined
               ? b.areaM2G
               : undefined,
+          branches.desorption.length ? pointsFor('desorption') : [],
         ),
       });
     } catch (e) {
       results.push({ model: 't-Plot' as const, branch: 'adsorption', error: (e as Error).message });
+    }
+  }
+  for (const [model, spec] of [
+    ['HK', hk],
+    ['DR', dr],
+    ['DA', da],
+  ] as const) {
+    if (!spec) continue;
+    signal?.throwIfAborted();
+    try {
+      const points = pointsFor('adsorption');
+      const density = properties.densityConversionFactor;
+      if (!(density > 0)) throw new Error('缺少有效的液体体积换算系数。');
+      const fit =
+        model === 'HK'
+          ? fitHk(points, spec, gas, temperature, density)
+          : await fitDubinin(
+              model,
+              points,
+              spec,
+              gas,
+              temperature,
+              density,
+              properties.crossSectionNm2,
+              signal,
+            );
+      results.push({ ...fit, branch: 'adsorption' as const, properties });
+    } catch (e) {
+      signal?.throwIfAborted();
+      results.push({ model, branch: 'adsorption' as const, error: (e as Error).message });
     }
   }
   for (const spec of bjh ?? []) {
@@ -182,6 +229,15 @@ export async function calculateIsotherm(
     try {
       assertRange(parameters.minPP0, parameters.maxPP0);
       const kernel = await loadModel(modelId, projectRoot);
+      const info = modelInfo(kernel);
+      if (parameters.geometry !== undefined && parameters.geometry !== info.geometryCode)
+        throw new Error(`${modelId} 的孔形编号应为 ${info.geometryCode}。`);
+      parameters.geometry = info.geometryCode;
+      if (modelId === 'modelQ002') {
+        parameters.maxPP0 ??= 0.989;
+        if (parameters.maxPP0 > 0.989) throw new Error('modelQ002 的相对压力上限不得超过 0.989。');
+        assertRange(parameters.minPP0, parameters.maxPP0);
+      }
       if (kernel.gas !== gas || Math.abs(kernel.temperatureK - temperature) > 1)
         throw new Error('实验气体或温度与模型核不匹配。');
       if (kernel.branch && branch && kernel.branch !== branch)
@@ -196,7 +252,12 @@ export async function calculateIsotherm(
       });
       results.push({
         model: 'NLDFT' as const,
-        kernel: modelInfo(kernel),
+        kernel: info,
+        diagnostics: dftDiagnostics(
+          fit,
+          branches.adsorption.length ? pointsFor('adsorption') : [],
+          kernel.transitions,
+        ),
         branch: selected,
         options: parameters,
         properties,

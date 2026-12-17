@@ -548,6 +548,7 @@ async function nativeDesktop(
                 {
                   ...knowledgePage,
                   path: 'concepts/extra.md',
+                  chatSource: true,
                   title: '额外知识页',
                   related: ['concepts/notes.md'],
                   reference: { ...knowledgePage.reference, path: 'concepts/extra.md' },
@@ -2026,6 +2027,114 @@ test('a long turn commits its question and completed reply together without a pa
   await expect(page.getByText('会话一的问题', { exact: true })).toBeVisible();
 });
 
+test('report citations render Markdown and math in the answer and verified excerpts', async ({
+  page,
+}) => {
+  await nativeDesktop(page, true);
+  await page.goto('/');
+  await page.evaluate(() => {
+    const history = (window as any).__desktopFixture.histories['wrun_01M6JWQZ0A0QH6MERWTZ96Z7TB'];
+    const reply = history.find((entry: any) => entry.type === 'message.completed');
+    reply.data.message =
+      '建议 [1][2][3]\n\n| 模型 | 参数 |\n| --- | --- |\n| BET | $Q_m$ |\n\n## 证据来源\n[1] **模型** `model001`\n[2] 单层容量';
+    history.splice(history.indexOf(reply), 0, {
+      type: 'action.result',
+      data: {
+        turnId: 'turn-1',
+        sequence: 0,
+        stepIndex: 0,
+        status: 'completed',
+        result: {
+          kind: 'tool-result',
+          callId: 'cite',
+          toolName: 'report',
+          output: JSON.stringify({
+            citations: {
+              references: [
+                {
+                  file: 'MASTER_KB.md',
+                  section: 'DFT',
+                  line: 311,
+                  quote: '按 **拟合标准差** 选择 `model001`',
+                },
+                {
+                  file: 'MASTER_KB.md',
+                  section: 'BET',
+                  line: 219,
+                  quote: '$Q(1-p/p^\\circ)$',
+                  explanation: '检查选区内的变化趋势。',
+                },
+                {
+                  file: 'MASTER_KB.md',
+                  section: 'BET',
+                  line: 229,
+                  quote: '| Type II | 0.05–0.30 |',
+                  table: '| 材料 | 压力 |\n| :--- | :--- |\n| Type II | 0.05–0.30 |',
+                },
+              ],
+            },
+          }),
+        },
+      },
+      meta: { id: 'cite-event', at: '2026-11-11T00:00:00Z' },
+    });
+  });
+  await page.getByRole('button', { name: /^会话一/ }).click();
+  const note = page.locator('.chat-evidence-note');
+  await expect(note.locator('strong')).toHaveText('拟合标准差');
+  await expect(note.locator('code')).toHaveText('model001');
+  await expect(note.locator('math')).toBeVisible();
+  await expect(note.locator('th')).toHaveText(['材料', '压力']);
+  await expect(note.locator('td')).toHaveText(['Type II', '0.05–0.30']);
+  await expect(page.locator('.chat-answer-part table td math')).toBeVisible();
+  await expect(page.locator('.chat-answer-part math')).toBeVisible();
+  await expect(page.getByText('证据来源', { exact: true })).toHaveCount(1);
+  await expect(page.locator('.chat-answer-part')).not.toContainText('单层容量');
+  await expect(note).toContainText('解读：检查选区内的变化趋势。');
+  await page.getByRole('button', { name: '查看证据 1', exact: true }).click();
+  await expect(note.locator('.chat-source').first()).toBeFocused();
+  await page.getByRole('button', { name: '查看证据 2', exact: true }).press('Enter');
+  await expect(note.locator('.chat-source').nth(1)).toBeFocused();
+});
+
+test('legacy inline quoted evidence rows display as separate tables in reference order', async ({
+  page,
+}) => {
+  await nativeDesktop(page, true);
+  await page.goto('/');
+  await page.evaluate(() => {
+    const history = (window as any).__desktopFixture.histories['wrun_01M6JWQZ0A0QH6MERWTZ96Z7TB'];
+    const reply = history.find((entry: any) => entry.type === 'message.completed');
+    reply.data.message =
+      '判型 [2][1]\n\n证据来源\n[1] MASTER_KB.md · ISO-001 · L114\n[2] MASTER_KB.md · BET-002 · L231';
+    history.splice(history.indexOf(reply), 0, {
+      type: 'action.result',
+      data: {
+        turnId: 'turn-1',
+        sequence: 0,
+        stepIndex: 0,
+        status: 'completed',
+        result: {
+          kind: 'tool-result',
+          callId: 'old-cite',
+          toolName: 'report',
+          output: JSON.stringify({
+            bibliography:
+              '## 证据来源\n[1] MASTER_KB.md · ISO-001 · L114：“| **Type I(b)** | 子图 B | $Q_m$ |”\n[2] MASTER_KB.md · BET-002 · L231：“| 微孔碳 | 0.01 ~ 0.15 |”',
+          }),
+        },
+      },
+      meta: { id: 'old-cite-event', at: '2026-11-11T00:00:00Z' },
+    });
+  });
+  await page.getByRole('button', { name: /^会话一/ }).click();
+  const tables = page.locator('.chat-evidence-note table');
+  await expect(tables).toHaveCount(2);
+  await expect(tables.first().locator('strong')).toHaveText('Type I(b)');
+  await expect(tables.first().locator('math')).toBeVisible();
+  await expect(tables.last().locator('td')).toHaveText(['微孔碳', '0.01 ~ 0.15']);
+});
+
 test('chat file results and local links offer explicit desktop file actions', async ({ page }) => {
   await nativeDesktop(page, true);
   await page.goto('/');
@@ -2209,6 +2318,69 @@ test('native image results are visible on history replay with tool details colla
   await expect(dialog).toBeHidden();
   await expect(preview).toBeFocused();
   await expect(page.locator('.chat-entry[hidden]').filter({ hasText: 'Read File' })).toHaveCount(1);
+});
+
+test('copy visible thinking and tool records after citation lookup recovers', async ({ page }) => {
+  await nativeDesktop(page, true);
+  await page.goto('/');
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          (window as any).__copiedProcess = text;
+        },
+      },
+    });
+    const history = (window as any).__desktopFixture.histories['wrun_01M6JWQZ0A0QH6MERWTZ96Z7TB'];
+    const reply = history.find((e: any) => e.type === 'message.completed');
+    let index = history.indexOf(reply);
+    const add = (type: string, stepIndex: number, values: object) =>
+      history.splice(index++, 0, {
+        type,
+        data: { turnId: 'turn-1', sequence: 0, stepIndex, ...values },
+        meta: { id: `retry-${index}`, at: '2026-11-11T00:00:00Z' },
+      });
+    add('reasoning.appended', 0, { reasoningDelta: '正在检查资料出处' });
+    for (const step of [0, 1, 2]) {
+      const callId = `cite-${step}`;
+      const input = {
+        action: 'cite',
+        recommendations: [{ sources: [{ file: 'MASTER_KB.md', line: 358 }] }],
+      };
+      add('actions.requested', step, {
+        actions: [{ callId, kind: 'tool-call', toolName: 'report', input }],
+      });
+      const failed = step !== 2;
+      add('action.result', step, {
+        status: failed ? 'failed' : 'completed',
+        result: {
+          kind: 'tool-result',
+          toolName: 'report',
+          callId,
+          isError: failed,
+          output: failed
+            ? step === 0
+              ? '请用 keyword 定位短句'
+              : '无法唯一定位关键词'
+            : '核对通过',
+        },
+      });
+    }
+  });
+  await page.getByRole('button', { name: /^会话一/ }).click();
+  await page.getByRole('button', { name: '处理过程', exact: true }).click();
+  await expect(page.locator('.chat-tool[data-call-id^="cite-"]')).toHaveCount(1);
+  await page.locator('.chat-thinking > button').click();
+  await page.getByRole('button', { name: '复制思考过程' }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__copiedProcess))
+    .toBe('正在检查资料出处');
+  await page.locator('[data-call-id="cite-2"] summary').click();
+  await page.getByRole('button', { name: '复制工具调用记录' }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__copiedProcess))
+    .toMatch(/MASTER_KB.md[\s\S]*核对通过/);
 });
 
 test('streaming text follows an available image and finished tool details collapse', async ({
@@ -2861,6 +3033,21 @@ test('knowledge compilation waits for applied settings and never replays an unce
   await expect(start).toBeDisabled();
   await page.getByRole('button', { name: '刷新资料状态', exact: true }).click();
   expect(await page.evaluate(() => (window as any).__desktopTest.knowledgeStarts.length)).toBe(1);
+});
+
+test('knowledge files opens paginated chat notes in the existing reader', async ({ page }) => {
+  await nativeDesktop(page);
+  await page.goto('/');
+  await page.evaluate(() => (window as any).__desktopFixture.publishKnowledge());
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('button', { name: '知识库', exact: true }).click();
+  await page.getByRole('tab', { name: '资料', exact: true }).click();
+  const notes = page.getByRole('region', { name: '聊天录入' });
+  await notes.getByRole('button', { name: '继续加载来源' }).click();
+  await notes.getByRole('button', { name: '额外知识页' }).press('Enter');
+  await expect(
+    page.getByRole('region', { name: '知识页内容' }).getByRole('heading', { name: '额外知识页' }),
+  ).toBeVisible();
 });
 
 test('knowledge workspace uses wide columns and real published links for keyboard-accessible reading', async ({

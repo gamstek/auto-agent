@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -109,6 +110,10 @@ test('rank-free trial receipts isolate an explicit selection and reject stale or
     const [fit] = await loadTrial(dir, b.trialRef, source);
     assert.ok(fit.model === 'Langmuir' && fit.error === undefined && fit.fitRows[0].pp0 === 0.1);
     await assert.rejects(loadTrial(dir, b.trialRef, { ...source, sha256: 'different' }), /不一致/);
+    const previous = JSON.stringify({ schema: 3, results: [fit] });
+    const oldRef = createHash('sha256').update(previous).digest('hex');
+    await writeFile(join(dir, 'workspace', 'reports', 'trials', `${oldRef}.json`), previous);
+    await assert.rejects(loadTrial(dir, oldRef, source), /算法版本已变化/);
     await writeFile(b.resultsPath, '{}');
     await assert.rejects(loadTrial(dir, b.trialRef, source), /变化/);
   } finally {

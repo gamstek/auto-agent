@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { langmuirSelection } from './langmuir';
+import { microporeTable } from './micropores';
+import { bjhTable, presentedBands } from './pore-tables';
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -9,7 +12,7 @@ import type { readReport } from '../sources/pdf';
 import type { SupplementEntry } from '../supplement';
 import { reportDiagnostic } from './diagnostic-language';
 import { fittedPressureRange, fitUptakeUnit } from '../isotherm';
-import { displayNumber, decimals } from '../display';
+import { displayNumber, decimals, reportLabel } from '../display';
 
 type Report = Awaited<ReturnType<typeof readReport>>;
 type ReportInput = Pick<Report, 'summaryMetrics' | 'branchSource' | 'sha256'> &
@@ -53,10 +56,12 @@ export async function exportSupplementPdf(
   signal?: AbortSignal,
   plan?: readonly SupplementEntry[],
   language: ReportLanguage = 'zh-CN',
+  pdfFitDetails = false,
 ) {
   signal?.throwIfAborted();
   const t = (zh: string, en: string) => (language === 'zh-CN' ? zh : en);
   const diagnostic = (message: string) => reportDiagnostic(message, language);
+  const label = (value: string) => reportLabel(value, language);
   const heading = report.uptakeUnit
     ? t('等温线分析报告', 'Isotherm Analysis Report')
     : !plan?.length && !results.length
@@ -333,7 +338,19 @@ export async function exportSupplementPdf(
     if (report.citations) {
       title(t('模型与参数建议', 'Model and parameter recommendations'));
       for (const item of report.citations.conclusions) {
-        line(`${item.decision} ${item.markers}`);
+        line(item.decision);
+        if (doc.y + 22 > bottom()) doc.addPage();
+        const y = doc.y;
+        let markerX = left;
+        for (const [marker, id] of item.markers.matchAll(/\[(\d+)\]/g)) {
+          doc.fontSize(10).fillColor('#145d9c');
+          const markerWidth = doc.widthOfString(marker);
+          doc.text(marker, markerX, y, { lineBreak: false });
+          doc.goTo(markerX, y, markerWidth, doc.currentLineHeight(), `evidence-${id}`);
+          markerX += markerWidth + 10;
+        }
+        doc.x = left;
+        doc.y = y + 18;
         line(item.basis);
         doc.moveDown(0.5);
       }
@@ -503,26 +520,15 @@ export async function exportSupplementPdf(
           src.headers[2],
         );
       }
-      table(src.headers, src.rows);
+      if (src.kind !== 'dft-fit' || pdfFitDetails) table(src.headers, src.rows);
     }
     if (plan?.length) {
       title(t('补算项目与处理状态', 'Requested items and outcomes'));
-      const labels = {
-        bet: 'BET',
-        bjh_adsorption: 'BJH 吸附支',
-        bjh_desorption: 'BJH 脱附支',
-        nldft: 'NLDFT',
-      };
       for (const entry of plan) {
-        const target = t(labels[entry.target], entry.target);
+        const target = label(entry.target);
         if (entry.status !== 'calculate') {
-          const statuses = {
-            reported: '原报告已提供',
-            blocked: '前置条件未满足',
-            needs_model: '待确认模型核',
-          };
           line(
-            `${target}: ${t(statuses[entry.status], entry.status)}${entry.reason ? ` | ${diagnostic(entry.reason)}` : ''}`,
+            `${target}: ${label(entry.status)}${entry.reason ? ` | ${diagnostic(entry.reason)}` : ''}`,
           );
           continue;
         }
@@ -565,13 +571,21 @@ export async function exportSupplementPdf(
         summaryRows.push([name, t('未完成', 'Failed'), diagnostic(result.error)]);
         continue;
       }
-      if (result.model === 'Langmuir' || result.model === 't-Plot')
+      if (result.model === 'HK' || result.model === 'DR' || result.model === 'DA')
+        summaryRows.push([
+          name,
+          result.warnings.length ? t('参见说明', 'See notes') : t('完成', 'Calculated'),
+          result.model === 'HK'
+            ? `${t('中值孔径', 'Median width')} ${result.medianUpperBoundAngstrom ? '≤ ' + fmt(result.medianUpperBoundAngstrom) : fmt(result.medianAngstrom)} Å · V = ${fmt(result.totalPoreVolumeCm3G)} cm³/g`
+            : `V0 = ${fmt(result.microporeVolumeCm3G)} cm³/g · n = ${fmt(result.exponent)}`,
+        ]);
+      else if (result.model === 'Langmuir' || result.model === 't-Plot')
         summaryRows.push([
           name,
           result.warnings.length ? t('参见说明', 'See notes') : t('完成', 'Calculated'),
           result.model === 'Langmuir'
-            ? `Qm = ${fmt(result.qm)} cm³(STP)/g · S = ${fmt(result.areaM2G)} m²/g`
-            : `${t('外表面积', 'External area')} ${fmt(result.externalAreaM2G)} m²/g · Vmicro = ${fmt(result.microporeVolumeCm3G)} cm³/g`,
+            ? `Qm = ${fmt(result.qm)} cm³(STP)/g · S = ${fmt(result.areaM2G)} m²/g\n${t('微孔材料：微孔孔容折算的表观单层参考值，不可替代 BET 比表面积', 'Microporous samples: apparent monolayer estimate, not a substitute for BET area.')}`
+            : `${t('外表面积', 'External area')} ${fmt(result.externalAreaM2G)} m²/g · ${t('截距折算孔容', 'Intercept volume')} = ${fmt(result.microporeVolumeCm3G)} cm³/g`,
         ]);
       else if (result.model === 'BET')
         summaryRows.push([
@@ -610,6 +624,43 @@ export async function exportSupplementPdf(
         [t('吸附质物性', 'Adsorptive properties'), result.properties.id],
         [t('计算点数', 'Fit points'), result.fitPointCount],
       ];
+      if (result.model === 'HK' || result.model === 'DR' || result.model === 'DA') {
+        const data = microporeTable(result, t);
+        fields([...params, ...data.fields]);
+        for (const message of result.warnings) line(diagnostic(message));
+        if (result.model === 'HK')
+          chart(
+            [
+              {
+                name: t('累计孔容', 'Volume'),
+                points: result.distribution.map((p) => [p.widthAngstrom, p.cumulativeCm3G]),
+              },
+              {
+                name: 'dV/dw',
+                right: true,
+                points: result.distribution.map((p) => [p.widthAngstrom, p.differential]),
+              },
+            ],
+            t('孔宽 (Å)', 'Width (Å)'),
+            'V (cm³/g)',
+            'dV/dw (cm³/g/Å)',
+          );
+        else
+          chart(
+            [
+              {
+                name: t('实测', 'Measured'),
+                markers: true,
+                points: result.fitRows.map((p) => [p.x, p.y]),
+              },
+              { name: t('拟合', 'Fitted'), points: result.fitRows.map((p) => [p.x, p.fitted]) },
+            ],
+            data.header[2],
+            data.header[3],
+          );
+        table(data.header, data.rows);
+        continue;
+      }
       if (result.model === 'Langmuir' || result.model === 't-Plot') {
         const lang = result.model === 'Langmuir',
           x = lang ? 'p (mmHg)' : 't (Å)',
@@ -628,11 +679,14 @@ export async function exportSupplementPdf(
                   t('相对压力范围', 'Relative pressure range'),
                   pressureRange(result.minPP0, result.maxPP0),
                 ],
+                ...langmuirSelection(result, t),
                 ['b (1/mmHg)', result.bPerMmHg],
                 [t('面积误差 (m²/g)', 'Area uncertainty (m²/g)'), result.areaErrorM2G],
               ]
             : [
-                [t('厚度曲线', 'Film model'), result.thickness],
+                [t('厚度曲线', 'Film model'), label(result.thickness)],
+                [t('实测相对压力范围', 'Measured P/P0'), result.actualPressureRange?.join(' – ')],
+                [t('截距折算孔容 (cm³/g)', 'Intercept volume (cm³/g)'), result.microporeVolumeCm3G],
                 [t('面积校正因子', 'Area correction'), result.areaCorrection],
                 [
                   t('厚度范围 Å', 'Thickness range Å'),
@@ -664,14 +718,21 @@ export async function exportSupplementPdf(
         continue;
       }
       if (result.model === 'BET') {
+        if (result.singlePoint?.targetPP0 !== undefined)
+          params.push([
+            t('单点目标 P/P0', 'Single point target P/P0'),
+            result.singlePoint.targetPP0,
+          ]);
         if (result.singlePoint)
           params.push([
             t('单点面积 (m²/g) / 实测 P/P0', 'Single point area (m²/g) / measured P/P0'),
-            `${fmt(result.singlePoint.areaM2G)} / ${result.singlePoint.measuredPP0} (${result.singlePoint.selection})`,
+            `${fmt(result.singlePoint.areaM2G)} / ${result.singlePoint.measuredPP0} (${label(result.singlePoint.selection)})`,
           ]);
         params.push(
           [
-            t('搜索相对压力', 'Search pressure range'),
+            result.parameters.useReportPoints
+              ? t('沿用原报告选点（P/P₀）', 'Original report points (P/P0)')
+              : t('搜索相对压力', 'Search pressure range'),
             pressureRange(result.parameters.minPP0, result.parameters.maxPP0),
           ],
           [t('分子截面积 (nm²)', 'Cross sectional area (nm²)'), result.crossSectionNm2],
@@ -680,7 +741,6 @@ export async function exportSupplementPdf(
         );
         if (result.betsiEnabled) {
           const {
-            method,
             selectedRange,
             minPoints,
             minRSquared,
@@ -688,7 +748,7 @@ export async function exportSupplementPdf(
             pressureErrorPercent,
           } = result.selection;
           params.push(
-            [t('选点方法', 'Selection method'), method],
+            [t('选点方法', 'Selection method'), 'BETSI'],
             [
               t('实际选点范围', 'Selected range'),
               pressureRange(selectedRange[0], selectedRange[1]),
@@ -714,16 +774,19 @@ export async function exportSupplementPdf(
           ],
           [
             t('选点 / 累计方向', 'Selection / cumulative order'),
-            `${p.rangeMode} / ${p.cumulative}`,
+            `${label(p.rangeMode)} / ${label(p.cumulative)}`,
           ],
           [
             t('孔径范围 (nm)', 'Pore diameter range (nm)'),
             p.rangeMode === 'all' ? '≥ 0.1' : pressureRange(p.minDiameterNm, p.maxDiameterNm),
           ],
-          [t('厚度模型 / 修正', 'Thickness / correction'), `${p.thickness} / ${p.correction}`],
+          [
+            t('厚度模型 / 修正', 'Thickness / correction'),
+            `${label(p.thickness)} / ${label(p.correction)}`,
+          ],
           [
             t('Kelvin 系数 (nm)', 'Kelvin factor (nm)'),
-            `${fmt(p.kelvinFactorNm)} (${result.kelvinFactorSource})`,
+            `${fmt(p.kelvinFactorNm)} (${label(result.kelvinFactorSource)})`,
           ],
           [
             t('密度换算 / 分数修正', 'Density factor / fraction'),
@@ -731,14 +794,48 @@ export async function exportSupplementPdf(
           ],
         );
       } else {
+        if (result.diagnostics) {
+          const d = result.diagnostics;
+          params.push(
+            [
+              t('核孔宽范围 (Å)', 'Kernel width range (Å)'),
+              result.kernel.poreWidthRangeAngstrom.map(fmt).join(' – '),
+            ],
+            [
+              t('输出网格范围 (nm)', 'Output grid (nm)'),
+              d.distributionRangeNm.map(fmt).join(' – '),
+            ],
+            [
+              t('压力支持范围 (nm)', 'Pressure-supported range (nm)'),
+              d.coverage?.map(fmt).join(' – ') ?? t('未覆盖', 'Not covered'),
+            ],
+            [
+              t(
+                '模型累计至 2 nm（含外推，cm³/g）',
+                'Model integral to 2 nm (incl. extrapolation, cm³/g)',
+              ),
+              d.modelIntegralThrough2NmCm3G ?? t('不可用', 'Unavailable'),
+            ],
+            [
+              t('覆盖段至 2 nm 孔容 (cm³/g)', 'Supported volume to 2 nm (cm³/g)'),
+              d.microporeVolumeThrough2NmCm3G ?? t('不可用', 'Unavailable'),
+            ],
+            [
+              t('低压对数加权 RMSE (P/P0 ≤0.2)', 'Log-weighted RMSE (P/P0 ≤0.2)'),
+              d.lowPressureLogWeighted
+                ? `${fmt(d.lowPressureLogWeighted.rmse)} ${fitUptakeUnit}`
+                : '-',
+            ],
+          );
+        }
         params.push(
           [
             t('模型核 / 算法', 'Kernel / method'),
-            `${result.kernel.modelId} / ${result.method.replace(/^(sicope|g12)-/i, '')}`,
+            `${result.kernel.modelId} / ${result.pointSelection === 'opt' ? t('样条非负最小二乘', 'Spline NNLS') : t('离散非负最小二乘', 'Discrete NNLS')}`,
           ],
           [
             t('压力选点 / 正则化选择', 'Pressure grid / regularization'),
-            `${result.pointSelection === 'opt' ? t('核压力网格自动选点', 'Automatic kernel pressure grid') : t('实测压力', 'Measured pressure')} / ${result.selection === 'opt-combined' ? t('最小二乘与 L 曲线组合', 'Least squares and L-curve') : result.selection}`,
+            `${result.pointSelection === 'opt' ? t('核压力网格自动选点', 'Automatic kernel pressure grid') : t('实测压力', 'Measured pressure')} / ${result.selection === 'opt-combined' ? t('最小二乘与 L 曲线组合', 'Least squares and L-curve') : label(result.selection)}`,
           ],
           [t('相对压力范围', 'Pressure range'), pressureRange(...fittedPressureRange(result.fit))],
           [t('正则化参数 λ', 'Regularization λ'), result.lambda],
@@ -757,7 +854,7 @@ export async function exportSupplementPdf(
             ? [
                 [
                   t('孔宽网格起点', 'Width grid start'),
-                  `${result.gridStart}: ${result.gridMinWidthAngstrom} Å`,
+                  `${label(result.gridStart)}: ${result.gridMinWidthAngstrom} Å`,
                 ] as [string, string],
               ]
             : []),
@@ -829,16 +926,17 @@ export async function exportSupplementPdf(
         if (result.poreBands?.length)
           table(
             [
-              t('孔宽下限 nm', 'Min nm'),
-              t('孔宽上限 nm', 'Max nm'),
+              t('孔宽区间 (nm)', 'Width interval (nm)'),
               t('分段孔容 cm³/g', 'Volume cm³/g'),
+              t('占比', 'Share'),
               t('累计孔容 cm³/g', 'Cumulative cm³/g'),
             ],
-            result.poreBands.map((b) => [
-              b.minWidthNm,
-              b.maxWidthNm,
-              b.volumeCm3G,
-              b.cumulativeCm3G,
+            presentedBands(result).map((b) => [
+              b.interval + (b.status === 'partial' ? t('（部分）', ' (partial)') : ''),
+              b.volumeCm3G ??
+                (result.converged ? t('未覆盖', 'Not covered') : t('未收敛', 'Not converged')),
+              b.fraction === null ? null : `${(100 * b.fraction).toFixed(2)} %`,
+              b.covered ? b.cumulativeCm3G : null,
             ]),
           );
         chart(
@@ -870,16 +968,18 @@ export async function exportSupplementPdf(
             p.cumulativeCm3G,
           ]),
         );
-        title(t('等温线拟合明细', 'Isotherm fit details'));
-        table(
-          [
-            'p/p0',
-            ...[experimental, t('拟合值', 'Fitted'), t('残差', 'Residual')].map(
-              (label) => `${label} (${fitUptakeUnit})`,
-            ),
-          ],
-          result.fit.map((p) => [String(p.pp0), String(p.uptake), p.fitted, p.residual]),
-        );
+        if (pdfFitDetails) {
+          title(t('等温线拟合明细', 'Isotherm fit details'));
+          table(
+            [
+              'p/p0',
+              ...[experimental, t('拟合值', 'Fitted'), t('残差', 'Residual')].map(
+                (label) => `${label} (${fitUptakeUnit})`,
+              ),
+            ],
+            result.fit.map((p) => [String(p.pp0), String(p.uptake), p.fitted, p.residual]),
+          );
+        }
       } else if (result.model === 'BJH' && 'distribution' in result && result.distribution) {
         const bins = result.distribution;
         chart(
@@ -895,23 +995,14 @@ export async function exportSupplementPdf(
           'dV/dw (cm³/g/nm)',
           true,
         );
+        const { header, rows, decimals } = bjhTable(bins, t);
         table(
-          [
-            t('孔宽范围 nm', 'Width range nm'),
-            t('孔径 nm', 'Diameter nm'),
-            t('孔容 cm³/g', 'Volume cm³/g'),
-            t('累计孔容 cm³/g', 'Cumulative cm³/g'),
-            t('面积 m²/g', 'Area m²/g'),
-            t('累计面积 m²/g', 'Cumulative area m²/g'),
-          ],
-          bins.map((p) => [
-            `${fmt(p.highDiameterNm)} – ${fmt(p.lowDiameterNm)}`,
-            p.diameterNm,
-            p.poreVolumeCm3G,
-            p.cumulativeCm3G,
-            p.areaM2G,
-            p.cumulativeAreaM2G,
-          ]),
+          header,
+          rows.map((row) =>
+            row.map((v, i) => (typeof v === 'number' ? v.toFixed(decimals[i]) : v)),
+          ),
+          [0.2, 0.14, 0.17, 0.17, 0.16, 0.16],
+          [1, 2, 3, 4, 5],
         );
       }
     }
@@ -921,7 +1012,7 @@ export async function exportSupplementPdf(
     line(
       `${report.sourceFormat ?? (report.sheetLocator ? 'Excel' : report.uptakeUnit ? 'SAM' : t('原报告 PDF', 'Source PDF'))} SHA-256: ${report.sha256}`,
     );
-    line(`${t('分支判定依据', 'Branch source')}: ${report.branchSource}`);
+    line(`${t('分支判定依据', 'Branch source')}: ${label(report.branchSource)}`);
     for (const result of results) {
       if (result.error !== undefined) continue;
       line(`ADS ${result.properties.id} · SHA-256: ${result.properties.sha256}`);
@@ -933,7 +1024,11 @@ export async function exportSupplementPdf(
     if (report.citations) {
       title(t('证据来源', 'Evidence sources'));
       report.citations.references.forEach((ref, i) => {
+        if (doc.y + 100 > bottom()) doc.addPage();
+        doc.addNamedDestination(`evidence-${i + 1}`, 'XYZ', left, doc.y, null);
         line(`[${i + 1}] ${ref.file} · ${ref.section} · L${ref.line}`);
+        if (ref.explanation) line(`${t('解读', 'Explanation')}：${ref.explanation}`);
+        else if (ref.context && !ref.table) line(`${t('适用条件', 'Context')}：${ref.context}`);
         line(`“${ref.quote}”`);
         doc.moveDown(0.5);
       });

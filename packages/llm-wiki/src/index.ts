@@ -20,6 +20,7 @@ export * from './contracts';
 const managed = new Set(['index.md', 'overview.md', 'log.md']);
 const directories = { source: 'sources', entity: 'entities', concept: 'concepts', topic: 'topics' };
 interface CatalogPage {
+  chatSource?: boolean;
   path: string;
   title: string;
   type: string;
@@ -182,7 +183,11 @@ export class LlmWiki {
         related.push(target);
         relatedBytes += size;
       }
+      const original =
+        page.type === 'source' ? manifest.sources[path.slice('sources/'.length, -3)] : undefined;
       const entry = {
+        ...(original &&
+          original.id === sha256(`chat-text:${original.sha256}`) && { chatSource: true }),
         path,
         title: page.title,
         type: page.type,

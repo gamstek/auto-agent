@@ -3,7 +3,7 @@ import { inReportRange } from './report-range';
 import type { CalculationOptions } from '../contracts';
 
 type Row = Point & { x: number; y: number };
-function regress(rows: Row[], robust = false) {
+export function regress(rows: Row[], robust = false) {
   if (new Set(rows.map((p) => p.x)).size < 2)
     throw new Error('线性回归至少需要两个不同的有效横坐标。');
   const n = rows.length,
@@ -80,32 +80,61 @@ export function fitLangmuir(
   const { minPP0 = 0, maxPP0 = 1.1, saturationMmHg } = options;
   const relative = options.minPP0 !== undefined || options.maxPP0 !== undefined;
   const absolute = options.minPressureMmHg !== undefined || options.maxPressureMmHg !== undefined;
-  if (options.useReportPoints && (relative || absolute))
-    throw new Error('原选点与指定压力区间不能同时使用。');
-  if (relative && absolute) throw new Error('Langmuir 只能指定一种压力区间。');
+  const { isothermRangeMmHg, excludeAdsorptionPoints = [] } = options;
+  const excluded = new Set(excludeAdsorptionPoints);
+  if (options.useReportPoints && (relative || absolute || isothermRangeMmHg || excluded.size))
+    throw new Error('原选点与指定压力区间或排除点不能同时使用。');
+  if (relative && (absolute || isothermRangeMmHg))
+    throw new Error('Langmuir 只能指定一种压力区间。');
+  if (
+    excluded.size !== excludeAdsorptionPoints.length ||
+    excludeAdsorptionPoints.some((i) => !Number.isInteger(i) || i < 1 || i > points.length)
+  )
+    throw new Error(`排除点必须是吸附支原序中不重复的点号（1–${points.length}）。`);
   const { minPressureMmHg = 0.001, maxPressureMmHg = 760 } = options;
   if (!(minPressureMmHg < maxPressureMmHg && minPP0 < maxPP0 && crossSectionNm2 > 0))
     throw new Error('请核对 Langmuir 压力范围与分子横截面积。');
-  const fit = regress(
-    points
-      .filter((p) => !relative || inReportRange(p.pp0, minPP0, maxPP0))
-      .map((p) => {
-        const x = p.pressureMmHg ?? (saturationMmHg === undefined ? NaN : p.pp0 * saturationMmHg);
-        if (!Number.isFinite(x) || x < 0)
-          throw new Error('Langmuir 需要绝对压力（mmHg）或已确认的饱和压力。');
-        return { ...p, x };
-      })
-      .filter(
-        (p) =>
-          relative ||
-          options.useReportPoints ||
-          inReportRange(p.x, minPressureMmHg, maxPressureMmHg),
-      )
-      .map((p) => {
-        if (!p.uptake || !p.x) throw new Error('Langmuir 选点的压力和吸附量不能为零。');
-        return { ...p, y: p.x / p.uptake };
-      }),
-  );
+  const fitRange = relative ? [minPP0, maxPP0] : [minPressureMmHg, maxPressureMmHg];
+  const intersection = isothermRangeMmHg
+    ? [
+        Math.max(minPressureMmHg, isothermRangeMmHg[0]),
+        Math.min(maxPressureMmHg, isothermRangeMmHg[1]),
+      ]
+    : fitRange;
+  if (intersection[0] >= intersection[1])
+    throw new Error('Langmuir 等温线范围与拟合范围没有有效交集。');
+  const omitted: {
+    point: number;
+    pressureMmHg: number | null;
+    pp0: number;
+    reason: 'report' | 'excluded' | 'fit' | 'isotherm';
+  }[] = [];
+  const rows: (Row & { point: number })[] = [];
+  for (const [index, p] of points.entries()) {
+    const point = index + 1;
+    const x = p.pressureMmHg ?? (saturationMmHg === undefined ? NaN : p.pp0 * saturationMmHg);
+    let reason: (typeof omitted)[number]['reason'] | undefined;
+    if (options.useReportPoints) {
+      if (p.reportUse?.langmuir === undefined) reason = 'report';
+    } else if (excluded.has(point)) reason = 'excluded';
+    else if (relative) {
+      if (!inReportRange(p.pp0, minPP0, maxPP0)) reason = 'fit';
+    } else if (Number.isFinite(x)) {
+      if (!inReportRange(x, minPressureMmHg, maxPressureMmHg)) reason = 'fit';
+      else if (isothermRangeMmHg && !inReportRange(x, isothermRangeMmHg[0], isothermRangeMmHg[1]))
+        reason = 'isotherm';
+    }
+    if (reason) {
+      omitted.push({ point, pp0: p.pp0, pressureMmHg: Number.isFinite(x) ? x : null, reason });
+      continue;
+    }
+    if (!Number.isFinite(x) || x < 0)
+      throw new Error('Langmuir 需要绝对压力（mmHg）或已确认的饱和压力。');
+    if (!p.uptake || !x) throw new Error('Langmuir 选点的压力和吸附量不能为零。');
+    rows.push({ ...p, point, x, y: x / p.uptake });
+  }
+  const fit = regress(rows);
+  const actualPressureMmHg = [Math.min(...rows.map((p) => p.x)), Math.max(...rows.map((p) => p.x))];
   if (fit.slope <= 0 || fit.intercept <= 0)
     throw new Error('Langmuir 斜率或截距非正，不能报告物理有效的单层容量。');
   const qm = 1 / fit.slope;
@@ -119,12 +148,17 @@ export function fitLangmuir(
     minPP0: Math.min(...fit.fitRows.map((p) => p.pp0)),
     maxPP0: Math.max(...fit.fitRows.map((p) => p.pp0)),
     windowUnit: relative ? 'P/P0' : 'mmHg',
-    selectedWindow: relative
-      ? [minPP0, maxPP0]
-      : options.useReportPoints
-        ? [Math.min(...fit.fitRows.map((p) => p.x)), Math.max(...fit.fitRows.map((p) => p.x))]
-        : [minPressureMmHg, maxPressureMmHg],
-    warnings: ['Langmuir 面积以均一表面单层吸附为前提，不可替代 BET 面积。'],
+    selectedWindow: options.useReportPoints ? actualPressureMmHg : intersection,
+    selection: {
+      useReportPoints: !!options.useReportPoints,
+      fitRange: options.useReportPoints ? null : fitRange,
+      isothermRangeMmHg: isothermRangeMmHg ?? null,
+      intersection: options.useReportPoints ? null : intersection,
+      actualPressureMmHg,
+      selectedPoints: rows.map((p) => p.point),
+      omitted,
+    },
+    warnings: ['对微孔材料，Langmuir 面积是微孔孔容折算的表观单层参考值，不可替代 BET 比表面积。'],
   };
 }
 
@@ -152,6 +186,7 @@ export function fitTPlot(
   options: NonNullable<CalculationOptions['tplot']>,
   density: number,
   totalArea?: number | null,
+  desorption: Point[] = [],
 ) {
   const {
     thickness,
@@ -191,7 +226,39 @@ export function fitTPlot(
       ? options.areaCorrection
       : 1;
   const externalAreaM2G = (fit.slope * density * 10000) / areaCorrection;
+  // Compare against neighbouring desorption measurements only within their
+  // bracket. A reversal may yield multiple matches, so do not extrapolate.
+  const gaps = fit.fitRows.flatMap(({ pp0, uptake }) => {
+    const values = new Set<number>();
+    for (let i = 1; i < desorption.length; i++) {
+      const a = desorption[i - 1],
+        b = desorption[i];
+      if (a.pp0 === pp0) values.add(a.uptake);
+      if (b.pp0 === pp0) values.add(b.uptake);
+      if ((a.pp0 - pp0) * (b.pp0 - pp0) < 0)
+        values.add(a.uptake + ((b.uptake - a.uptake) * (pp0 - a.pp0)) / (b.pp0 - a.pp0));
+    }
+    return values.size === 1 ? [{ pp0, desorptionMinusAdsorption: [...values][0] - uptake }] : [];
+  });
+  const fourPointWindows = [];
+  for (let i = 3; i < fit.fitRows.length; i++) {
+    const window = fit.fitRows.slice(i - 3, i + 1);
+    const range = [window[0].pp0, window[3].pp0];
+    try {
+      const local = regress(window, true);
+      fourPointWindows.push({
+        range,
+        correlation: local.correlation,
+        volumeCm3G: local.intercept * density,
+        converged: local.converged,
+      });
+    } catch {
+      fourPointWindows.push({ range, correlation: null, volumeCm3G: null, converged: false });
+    }
+  }
   const warnings: string[] = [];
+  if (fit.fitPointCount < 4) warnings.push('t-Plot 选点不足 4 个，无法充分检验线性区间。');
+  if (fit.correlation < 0.995) warnings.push('t-Plot 相关系数低于 0.995，请核对线性区间。');
   if (!fit.converged) warnings.push('t-Plot 达到迭代上限，保留末轮数值供核对。');
   if (fit.intercept < 0 || fit.slope < 0) warnings.push('回归给出负值，仅保留计算值供核对。');
   if (totalArea == null) warnings.push('缺少所选总面积，不能计算微孔面积。');
@@ -209,7 +276,13 @@ export function fitTPlot(
       ? [Math.min(...fit.fitRows.map((p) => p.x)), Math.max(...fit.fitRows.map((p) => p.x))]
       : [minThicknessA, maxThicknessA],
     externalAreaM2G,
+    fourPointWindows,
+    branchGaps: gaps,
     microporeVolumeCm3G: fit.intercept * density,
+    actualPressureRange: [
+      Math.min(...fit.fitRows.map((p) => p.pp0)),
+      Math.max(...fit.fitRows.map((p) => p.pp0)),
+    ],
     microporeAreaM2G: totalArea == null ? null : totalArea - externalAreaM2G,
     warnings,
   };

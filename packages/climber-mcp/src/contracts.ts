@@ -14,7 +14,7 @@ export { samFileInput, samWrites, type SamFileInput } from './sam/contracts';
 export const mcpTools = {
   sam_file: {
     description:
-      '在 MCP 执行宿主处理 SAM/SMP 文件。文件能力支持 Climber 和 SiCOPE 的模板，与 Climber 厂家设备控制分开；可处理 SiCOPE 文件不代表已接入 SiCOPE 控制。支持 profiles/inspect/compare/create/modify/save-as，input 为参数对象。路径是 MCP 宿主绝对路径，不是 Shell 的 /workspace 别名；复用 file.path。modify/save-as 核对源 expectedSha256。写入需用户授权；失败、取消或 writeOutcome=unknown 后先核对路径和哈希，不自动重试。未配置厂家地址仍可处理文件；成功不证明厂家可读或实验适用，不会登记或启动设备。JSON 参数最多16384字节，完整结果最多60000字节，不返回截断配置。',
+      '在 MCP 执行宿主处理 SAM/SMP 文件。仅在用户明确要求处理实验文件或测样时读取指定文件；分析报告使用用户提供的原始报告。文件能力支持 Climber 和 SiCOPE 的模板，与 Climber 厂家设备控制分开；可处理 SiCOPE 文件不代表已接入 SiCOPE 控制。支持 profiles/inspect/compare/create/modify/save-as，input 为参数对象。路径是 MCP 宿主绝对路径，不是 Shell 的 /workspace 别名；复用 file.path。modify/save-as 核对源 expectedSha256。写入需用户授权；失败、取消或 writeOutcome=unknown 后先核对路径和哈希，不自动重试。未配置厂家地址仍可处理文件；成功不证明厂家可读或实验适用，不会登记或启动设备。JSON 参数最多16384字节，完整结果最多60000字节，不返回截断配置。',
     inputSchema: samFileInput,
   },
   get_health: {

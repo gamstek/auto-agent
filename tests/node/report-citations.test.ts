@@ -78,6 +78,36 @@ const advice = {
   basis: 'Page 4: Q(1-p) decreases at the last point.',
   sources: [source],
 };
+test('long source rows need no keyword and do not invalidate the rest of a batch', async () => {
+  const sources = [
+    { file: 'MASTER_KB.md' as const, line: 181, section: 'MOD-001' },
+    { file: 'MASTER_KB.md' as const, line: 358, section: 'EXT-002' },
+  ];
+  const result = await resolveCitations([{ ...advice, sources }], root);
+  assert.equal(result.conclusions[0].markers, '[1][2]');
+  assert.ok(result.references[0].quote.length > 320);
+  assert.ok(result.references[0].table?.endsWith(result.references[0].quote));
+  assert.match(result.references[1].quote, /顺延上移至微孔填充结束后/);
+  await assert.rejects(
+    resolveCitations(
+      [{ ...advice, sources: [{ ...sources[1], keyword: '双区间交集同步红线' }] }],
+      root,
+    ),
+    /无法唯一定位/,
+  );
+});
+test('full table row retains its source header without including other data rows', async () => {
+  const ref = { file: 'MASTER_KB.md' as const, line: 229, section: 'BET-002' };
+  const { references } = await resolveCitations(
+    [{ ...advice, sources: [ref, { ...ref, keyword: '介孔凝聚' }] }],
+    root,
+  );
+  const table = references[0].table!;
+  assert.equal(table.split('\n').length, 3);
+  assert.match(table, /等温线 \/ 材料类型/);
+  assert.ok(table.endsWith(references[0].quote));
+  assert.equal(references[1].table, undefined);
+});
 test('DFT-001: extract the original line without transcribing the formula or punctuation', async () => {
   const ref = { file: 'MASTER_KB.md' as const, line: 311, section: 'DFT-001' };
   const lookup = (extra: Partial<typeof ref> & { quote?: string; keyword?: string } = {}) =>
@@ -174,7 +204,10 @@ test('neutral report retains measurements, plot sheets, evidence and a readable 
       assert.equal(book.getWorksheet(name).getImages().length, 1);
     assert.equal(book.getWorksheet('等温线表格报告').getCell('E7').value, 760);
     assert.equal(book.getWorksheet('证据来源').getCell('E2').value, source.quote);
-    assert.equal(book.getWorksheet('概要报告').getCell('C7').value, '[1]');
+    assert.deepEqual(book.getWorksheet('概要报告').getCell('C7').value, {
+      formula: `HYPERLINK("#'证据来源'!A2","[1]")`,
+      result: '[1]',
+    });
     assert.doesNotMatch(
       JSON.stringify(book.getWorksheet('原页文字').getSheetValues()),
       /SiCOPE|TEST-ID|private|文件路径/,

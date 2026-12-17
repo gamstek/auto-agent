@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LlmWiki, discoverText, type IngestModel } from '@auto-agent/llm-wiki';
 import { configSchema, DATA_LAYOUT, ensureConfig, loadConfig } from 'auto-agent/config';
-import { ingestLlmWiki } from 'auto-agent/wiki/ingest';
+import { ingestKnowledgeText, ingestLlmWiki } from 'auto-agent/wiki/ingest';
 import { listenFetch } from './http-fixture';
 
 test('configuration exposes only text LLM Wiki sources and rejects SQLite bundle configuration', async () => {
@@ -277,7 +277,7 @@ test('Wiki ingestion can compile knowledge through an anonymous private model se
     const body = (await request.json()) as { messages: { role: string; content: string }[] };
     calls++;
     let answer = '原文提供私有资料的概念和来源。';
-    if (calls > 1) {
+    if (calls === 2 || calls === 4) {
       const prompt = body.messages.find((message) => message.role === 'user')!.content;
       const input = JSON.parse(prompt.split('\n\n')[0]);
       answer = JSON.stringify({
@@ -322,6 +322,31 @@ test('Wiki ingestion can compile knowledge through an anonymous private model se
     assert.equal(result.status, 'completed');
     assert.equal(result.completed.length, 1);
     assert.equal(calls, 2);
+    const config = configSchema.parse({
+      dataDir: root,
+      model: 'arbitrary-private-model',
+      baseURL: `${server.origin}/v1`,
+    });
+    const signal = new AbortController().signal;
+    const text = '仅限试验组 A：\n温度 120 ℃，时间 2 h。';
+    await assert.rejects(ingestKnowledgeText(config, '  ', signal), /非空/);
+    const added = await ingestKnowledgeText(config, text, signal);
+    assert.equal(added.status, 'completed');
+    const wiki = new LlmWiki(join(root, 'llm-wiki'));
+    const catalog = await wiki.catalog();
+    assert.equal(catalog.sources.length, 2);
+    assert.equal(catalog.pages.filter((p) => p.chatSource).length, 1);
+    const page = catalog.pages.find(
+      (p) => p.type === 'source' && added.completed[0].pages.includes(p.path),
+    )!;
+    const ref = (await wiki.read(page.reference)).sources[0];
+    assert.equal((await wiki.source(added.completed[0].generation, ref)).text, text);
+    assert.equal((await ingestKnowledgeText(config, text, signal)).completed[0].reused, true);
+    assert.equal(calls, 4);
+    const failed = await ingestKnowledgeText(config, '另一条资料', signal);
+    assert.equal(failed.status, 'failed');
+    assert.equal(calls, 6);
+    assert.equal((await wiki.catalog()).generation, catalog.generation);
   } finally {
     if (previousKey === undefined) delete process.env.AUTO_AGENT_API_KEY;
     else process.env.AUTO_AGENT_API_KEY = previousKey;

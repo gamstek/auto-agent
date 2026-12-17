@@ -74,7 +74,8 @@ export function modelInfo({
     branch,
     sha256,
     configuration: { ...configuration, geometry, xmlGeometry: configuration.geometry },
-    geometryCode: geometry === 'Complex' ? 3 : geometry === 'Cylinder' ? 1 : 0,
+    geometryCode:
+      geometry === 'Complex' ? (3 as const) : geometry === 'Cylinder' ? (1 as const) : (0 as const),
     geometryTransitions:
       geometryCodes?.flatMap((factor, i) =>
         i === 0 || factor !== geometryCodes[i - 1] ? [{ fromAngstrom: widths[i], factor }] : [],

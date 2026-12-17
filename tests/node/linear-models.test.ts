@@ -34,6 +34,30 @@ test('G12 report examples: BET uses the raw transform after six-place range sele
   );
 });
 
+test('single-point BET keeps the measured pressure for numeric and Rouquerol selections', () => {
+  const points = [
+    { pp0: 0.05, uptake: 80 },
+    { pp0: 0.12, uptake: 100 },
+    { pp0: 0.29, uptake: 110, targetPP0: 0.3 },
+  ];
+  assert.equal(singlePointBet(points, 0.162)?.measuredPP0, 0.29);
+  assert.equal(singlePointBet(points, 0.162, 0.06)?.measuredPP0, 0.05);
+  const peak = singlePointBet(points, 0.162, 'rouquerol');
+  assert.equal(peak?.measuredPP0, 0.12);
+  assert.equal(peak?.qm, 88);
+});
+
+test('Rouquerol stops before a larger condensation peak and needs a descending neighbour', () => {
+  const points = [0.05, 0.1, 0.15, 0.4, 0.95].map((pp0, i) => ({
+    pp0,
+    uptake: [60, 100, 103, 180, 200][i],
+  }));
+  const peak = singlePointBet(points, 0.162, 'rouquerol');
+  assert.equal(peak?.measuredPP0, 0.1);
+  assert.equal(peak?.globalMaximumPP0, 0.4);
+  assert.equal(singlePointBet(points.slice(0, 2), 0.162, 'rouquerol'), null);
+});
+
 test('Langmuir filters in mmHg rather than relative pressure and keeps the original precision', () => {
   const p = [0.0009996, 20, 150, 760, 760.000001].map((pressureMmHg) => ({
     pressureMmHg,
@@ -47,6 +71,33 @@ test('Langmuir filters in mmHg rather than relative pressure and keeps the origi
   );
   assert.ok(Math.abs(fit.qm - 100) < 1e-8);
   assert.equal(fit.windowUnit, 'mmHg');
+});
+
+test('Langmuir intersects absolute ranges and excludes by original adsorption ordinal', () => {
+  const points = [1, 10, 20, 30, 40.0000004, 50, 60].map((x) => ({
+    pressureMmHg: x,
+    pp0: x / 760,
+    uptake: x === 30 ? 1 : (100 * x) / (x + 10),
+  }));
+  const spec = {
+    minPressureMmHg: 10,
+    maxPressureMmHg: 50,
+    isothermRangeMmHg: [15, 40] as [number, number],
+    excludeAdsorptionPoints: [4],
+  };
+  const result = fitLangmuir(points, spec, 0.162);
+  assert.deepEqual(result.selection.intersection, [15, 40]);
+  assert.deepEqual(result.selection.selectedPoints, [3, 5]);
+  assert.deepEqual(result.selection.actualPressureMmHg, [20, 40.0000004]);
+  assert.deepEqual(
+    result.selection.omitted.map((p) => p.reason),
+    ['fit', 'isotherm', 'excluded', 'isotherm', 'fit'],
+  );
+  assert.ok(Math.abs(result.qm - 100) < 1e-8);
+  assert.throws(() => fitLangmuir(points, { ...spec, isothermRangeMmHg: [51, 70] }, 0.162), /交集/);
+  assert.throws(() => fitLangmuir(points, { ...spec, useReportPoints: true }, 0.162), /原选点/);
+  for (const excludeAdsorptionPoints of [[8], [3, 3], [0]])
+    assert.throws(() => fitLangmuir(points, { ...spec, excludeAdsorptionPoints }, 0.162), /点号/);
 });
 
 test('BJH query filters endpoints by pore width before computing a step', () => {

@@ -1,0 +1,34 @@
+.process-copy {
+  display: flex;
+  flex-direction: row-reverse;
+  margin-top: 4px;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.process-copy button {
+  display: grid;
+  place-items: center;
+  min-width: 26px;
+  min-height: 26px;
+  color: inherit;
+  background: transparent;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+}
+.process-copy button:hover {
+  color: var(--blue);
+}
+@media (hover: hover) and (pointer: fine) {
+  .process-copy {
+    opacity: 0;
+  }
+  .chat-thinking:hover .process-copy,
+  .chat-tool:hover .process-copy,
+  .process-copy:focus-within,
+  .process-copy:has([role='status']:not(:empty)) {
+    opacity: 1;
+  }
+}

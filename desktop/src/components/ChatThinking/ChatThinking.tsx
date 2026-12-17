@@ -3,6 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import { MarkdownAnswer } from '../MarkdownAnswer/MarkdownAnswer';
 import './ChatThinking.css';
 import { ProcessingLabel } from '../ProcessingLabel/ProcessingLabel';
+import { ProcessCopy } from '../ProcessCopy/ProcessCopy';
 
 export function ChatThinking({
   text,
@@ -44,6 +45,7 @@ export function ChatThinking({
                 : '本轮未提供可展示的思考内容。')
             }
           />
+          {text && <ProcessCopy label="复制思考过程" content={() => text} />}
         </div>
       )}
     </section>

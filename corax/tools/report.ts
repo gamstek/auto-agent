@@ -17,7 +17,7 @@ function startLabel(input: ReportRequest): string {
     case 'inspect':
       return `读取 ${input.source.type.toUpperCase()} 数据概要`;
     case 'analyze':
-      return `计算 ${[input.calculations.bet && 'BET', input.calculations.langmuir && 'Langmuir', input.calculations.tplot && 't-Plot', input.calculations.bjh && 'BJH', input.calculations.nldft && 'NLDFT'].filter(Boolean).join('、')}`;
+      return `计算 ${[input.calculations.bet && 'BET', input.calculations.langmuir && 'Langmuir', input.calculations.tplot && 't-Plot', input.calculations.hk && 'HK', input.calculations.dr && 'DR', input.calculations.da && 'DA', input.calculations.bjh && 'BJH', input.calculations.nldft && 'NLDFT'].filter(Boolean).join('、')}`;
     case 'export':
       return `生成 ${formats(input.output.formats)} 吸附报告`;
     case 'supplement':
@@ -35,7 +35,7 @@ function startLabel(input: ReportRequest): string {
 
 export default defineTool({
   description:
-    '从已有 SiCOPE PDF 或等温线 Excel 报告出报告，SAM 仅可 inspect。推荐时 cite 核对知识库原句并编号；evidence 取证，plot 绘制实测图，compare 批算候选，analyze 复算，export 可引用选定试算，supplement 补算 PDF 缺项。list_models、inspect_model、list_ads 查资源，get_points 分页读 PDF 点表。',
+    '分析用户指定的原始 PDF 报告或明确指定的等温线 Excel 报告。inspect 查看报告概要；cite 核对知识库原句并编号；evidence 取证，plot 绘制实测图，compare 批算候选，analyze 复算，export 可引用选定试算，supplement 补算 PDF 缺项。list_models、inspect_model、list_ads 查资源，get_points 分页读 PDF 点表。',
   inputSchema: reportInput,
   label: { start: startLabel },
   execute: (input, { abortSignal }) => runReport(input, abortSignal),

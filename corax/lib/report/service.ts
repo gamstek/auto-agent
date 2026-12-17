@@ -1,4 +1,5 @@
 import { exportExcel } from './export/excel';
+import { reportLabel } from './display';
 import { resolveCitations } from './citations';
 import { calculateIsotherm } from './index';
 import type { ReportRequest } from './input';
@@ -13,7 +14,6 @@ import { loadAdsCatalog } from './sicope/resources';
 import { getRuntimeConfig } from '../config';
 import { planSupplement } from './supplement';
 import { exportSupplementPdf, tryPdfExport } from './export/pdf';
-import { readSamIsotherm } from './sources/sam';
 import { saveSamResults, summarizeSamResults } from './export/results';
 import { fitUptakeUnit } from './isotherm';
 import { readExcelIsotherm } from './sources/excel';
@@ -74,18 +74,13 @@ function deliveryReceipt(
   };
 }
 export async function runReport(request: ReportRequest, abortSignal?: AbortSignal) {
+  if ('source' in request && !['pdf', 'xlsx', 'isotherm'].includes(request.source.type))
+    throw new Error('报告工具不读取 SAM。请提供原始 PDF 或含等温线的 Excel 报告。');
   switch (request.action) {
     case 'cite': {
-      const { conclusions, references } = await resolveCitations(request.recommendations);
-      const bibliography = references
-        .map(
-          ({ file, line, section, quote }, i) =>
-            `[${i + 1}] ${file} · ${section} · L${line}：“${quote}”`,
-        )
-        .join('\n');
+      const citations = await resolveCitations(request.recommendations);
       return JSON.stringify({
-        conclusions,
-        bibliography: `## 证据来源\n${bibliography}`,
+        citations,
         artifacts: [],
       });
     }
@@ -103,7 +98,7 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
     }
     case 'get_points': {
       const {
-        sample,
+        sample: { sam: _sam, ...sample },
         points: isothermPoints,
         hkPoints,
         branchSource,
@@ -158,35 +153,11 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
   const citations = input.output?.recommendations
     ? await resolveCitations(input.output.recommendations)
     : undefined;
-  if (input.source.type === 'sam') {
-    if (input.action !== 'inspect')
-      throw new Error('SAM 仅支持查看概要。生成报告请提供原始 PDF 或 Excel 报告。');
-    const { sample, sampleMetadata, sha256, rows, measuredBranches, isotherm } =
-      await readSamIsotherm(input.source.path, input.source.uptakeUnit);
-    return JSON.stringify({
-      sample,
-      sampleMetadata: {
-        massG: sampleMetadata.massG,
-        portRaw: sampleMetadata.port,
-        completedAt: sampleMetadata.completedAt,
-      },
-      sourceSha256: sha256,
-      sourceKind: 'SAM',
-      gas: isotherm.gas,
-      temperatureK: isotherm.temperatureK,
-      uptakeUnit: isotherm.uptakeUnit,
-      pointCount: rows.length,
-      adsorptionCount: measuredBranches.adsorption.length,
-      desorptionCount: measuredBranches.desorption.length,
-      artifacts: [],
-    });
-  }
   if (input.source.type === 'xlsx') {
     const kind = 'XLSX' as const;
     const source = await readExcelIsotherm(input.source, abortSignal);
     const { locator } = source;
-    if (locator.origin === 'SAM' && input.action !== 'inspect')
-      throw new Error('此点表来自 SAM。请提供原始 PDF 或 Excel 报告。');
+    if (locator.origin === 'SAM') throw new Error('此点表来自 SAM。请提供原始 PDF 或 Excel 报告。');
     if (input.action === 'evidence')
       return JSON.stringify({
         sourceSha256: source.sha256,
@@ -289,6 +260,7 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
               abortSignal,
               undefined,
               input.output?.language,
+              input.output?.pdfFitDetails,
             ),
           abortSignal,
         )
@@ -343,7 +315,7 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
   if (input.source.type !== 'pdf') throw new Error('需要 PDF 源文件。');
   const report = await readReport(input.source.path, abortSignal);
   const {
-    sample,
+    sample: { sam: printedSam, ...sample },
     summaryMetrics,
     hkMetrics,
     hkPoints,
@@ -357,7 +329,7 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
   const { expectedSamName, expectedPort, adsorptionPointCount } = input.source;
   if (
     expectedSamName &&
-    sample.sam?.split(/[\\/]/).at(-1)?.toLowerCase() !== expectedSamName.toLowerCase()
+    printedSam?.split(/[\\/]/).at(-1)?.toLowerCase() !== expectedSamName.toLowerCase()
   )
     throw new Error('PDF 记录的 SAM 文件名与实验不符。');
   if (expectedPort !== undefined && sample.port !== String(expectedPort))
@@ -449,7 +421,14 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
   const results =
     input.action === 'export' && input.trialRef
       ? await loadTrial(getRuntimeConfig().dataDir, input.trialRef, pdfSource, abortSignal)
-      : options.bet || options.bjh || options.nldft || options.tplot || options.langmuir
+      : options.bet ||
+          options.bjh ||
+          options.nldft ||
+          options.tplot ||
+          options.langmuir ||
+          options.hk ||
+          options.dr ||
+          options.da
         ? await calculateIsotherm(
             { ...sample, branches, uptakeUnit: 'cm3(STP)/g' },
             options,
@@ -509,6 +488,7 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
           abortSignal,
           plan?.plan,
           input.output.language,
+          input.output.pdfFitDetails,
         );
       } catch (error) {
         abortSignal?.throwIfAborted();
@@ -544,9 +524,11 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
             ? {}
             : { metrics: summaryMetrics, printed: report.printed, hkMetrics, hkPoints }),
           notes: [
-            `提取精度受原报告印刷位数限制；分支依据：${branchLabel}；排除行数：${rejectedRows}`,
+            `提取精度受原报告印刷位数限制；分支依据：${reportLabel(branchLabel)}；排除行数：${rejectedRows}`,
           ],
-          supplementNotes: plan?.plan.map((p) => `${p.target}: ${p.status} ${p.reason ?? ''}`),
+          supplementNotes: plan?.plan.map(
+            (p) => `${reportLabel(p.target)}: ${reportLabel(p.status)} ${p.reason ?? ''}`,
+          ),
         },
         results,
         abortSignal,

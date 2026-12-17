@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useState } from 'react';
+import { Fragment, memo, useCallback, useId, useState } from 'react';
 import { ListCollapse } from 'lucide-react';
 import type {
   CoraxMessage,
@@ -16,7 +16,7 @@ import { ChatToolGroup } from '../ChatToolGroup/ChatToolGroup';
 import { ChatProgress } from '../ChatProgress/ChatProgress';
 import { ProcessingLabel } from '../ProcessingLabel/ProcessingLabel';
 import { chatEntries } from '../../lib/chat-entries';
-import { reportEvidenceNote } from '../../lib/report-evidence';
+import { recoveredCitationCalls, reportEvidence } from '../../lib/report-evidence';
 import { ChatImagePreview } from '../ChatImagePreview/ChatImagePreview';
 import { messageMedia } from '../../lib/chat-media-items';
 import { toolLocalFiles } from '../../lib/local-files';
@@ -81,10 +81,11 @@ export const ChatMessage = memo(
           .map(({ part }) => part.text)
           .join('\n\n')
       : text;
-    const evidenceNote =
+    const evidenceId = useId();
+    const evidence =
       message.role === 'assistant' && complete && finalAnswer
-        ? reportEvidenceNote(message.parts, finalAnswer)
-        : '';
+        ? reportEvidence(message.parts, finalAnswer)
+        : undefined;
     const hasProcess =
       message.parts.some((part) =>
         ['reasoning', 'dynamic-tool', 'authorization'].includes(part.type),
@@ -119,6 +120,7 @@ export const ChatMessage = memo(
       ? (processExpanded ?? (active && !mediaDelivered))
       : !mediaDelivered;
     const entries = chatEntries(message.parts, details?.compactions ?? []);
+    const recovered = recoveredCitationCalls(message.parts, callStates);
 
     function renderPart(part: Exclude<CoraxMessagePart, { type: 'dynamic-tool' }>) {
       switch (part.type) {
@@ -198,6 +200,8 @@ export const ChatMessage = memo(
           )}
           {entries.map((entry) => {
             if (entry.kind === 'tools') {
+              const visibleTools = entry.parts.filter((p) => !recovered.has(p.toolCallId));
+              if (!visibleTools.length) return null;
               const groupCalls = new Set(entry.parts.map((part) => part.toolCallId));
               const files = [
                 ...new Map(
@@ -208,7 +212,7 @@ export const ChatMessage = memo(
                 <Fragment key={`tools:${entry.parts[0]!.toolCallId}`}>
                   <div className="chat-entry" hidden={!showProcess}>
                     <ChatToolGroup
-                      parts={entry.parts}
+                      parts={visibleTools}
                       conversation={conversation}
                       calls={callStates}
                       openCalls={openCalls}
@@ -249,6 +253,7 @@ export const ChatMessage = memo(
                 </div>
               );
             const { part, index } = entry;
+            if (evidence && finalText.has(index) && index !== lastText?.index) return null;
             const answer =
               message.role === 'assistant' &&
               (finalText.has(index) ||
@@ -269,7 +274,15 @@ export const ChatMessage = memo(
                 className={`chat-entry${answer ? ' chat-answer-part' : ''}`}
                 hidden={!visible}
               >
-                {renderPart(part)}
+                {evidence && finalText.has(index) ? (
+                  <MarkdownAnswer
+                    text={evidence.body}
+                    localFiles
+                    evidence={{ prefix: evidenceId, items: evidence.items }}
+                  />
+                ) : (
+                  renderPart(part)
+                )}
               </div>
             );
           })}
@@ -283,12 +296,22 @@ export const ChatMessage = memo(
               </div>
             )}
           {linkError && <p role="alert">{linkError}</p>}
-          {evidenceNote && <div className="chat-entry chat-evidence-note">{evidenceNote}</div>}
+          {evidence && (
+            <section className="chat-entry chat-evidence-note" aria-label="证据来源">
+              <h3>证据来源</h3>
+              {evidence.items.map(({ id, note, description }) => (
+                <div key={id} className="chat-source" id={`${evidenceId}-${id}`} tabIndex={-1}>
+                  {description && <MarkdownAnswer text={description} />}
+                  <MarkdownAnswer text={note} />
+                </div>
+              ))}
+            </section>
+          )}
           {message.role === 'assistant' && complete && text && (
             <ResponseActions
               message={{
                 id: `${sessionId}:${message.id}`,
-                content: evidenceNote ? `${finalAnswer}\n\n${evidenceNote}` : finalAnswer,
+                content: evidence?.copy ?? finalAnswer,
               }}
             />
           )}

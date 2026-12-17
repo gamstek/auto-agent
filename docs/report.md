@@ -2,17 +2,20 @@
 
 ## 推荐依据
 
+`cite` 返回 `citations.conclusions` 和 `citations.references`，与报告导出共用同一结构。`sources[].explanation` 是模型提供的通俗解读，独立于文件中读取的 `quote`。正文只需引用对应的 `[1]` 等编号。聊天显示和复制优先使用本轮核验记录，编号发生冲突时不猜测对应关系。PDF 使用命名目标，Excel 的每个编号分别链接到工作簿内“证据来源”对应行。
+
 模型依据实测点和资料给出推荐时，`cite` 可只读校验 `recommendations`，也可直接在导出时传 `output.recommendations`。每项含 `decision`、`basis` 和 `sources: [{file,line,section}]`。`line` 从 1 起算，工具直接读取正文。`section` 可选，填写时核对规则 ID、小节号或标题；`keyword` 可选，用唯一短语定位句子或表格单元。显式提供 `quote` 时仍逐字校验。程序按首次引用编号并去重；适用性、样品定位和解释由模型负责。资料更新后应重新取证，不能沿用旧行号。
 
 Excel 的概要、等温线表和线性/对数图参照实验报告组织，图由实测点绘制；额外保留精度点表和来源定位。纯转表的原页文字会略去设备标识与路径。样例的工作表名称和模型组合不决定新报告计算哪些项目。
 
-一期只从已有 SiCOPE PDF 或包含等温线的 XLSX 报告出报告。SAM 仅可查看概要。报告点的吸附量已由仪器计算，不能再次应用仪器原始剂量与自由空间校正。
+一期使用用户提供的原始 SiCOPE PDF 或明确指定的等温线 XLSX 报告。报告工具不读取 SAM，也不向模型返回 PDF 内印出的 SAM 路径。报告点的吸附量已由仪器计算，不能再次应用仪器原始剂量与自由空间校正。
 
 `compare` 接收同一源文件和 1–12 项 `trials: [{id, calculations}]`，按请求顺序返回各候选参数、摘要、完整结果及 `trialRef`。同一来源的 `export` 可传一个 `trialRef` 替代 `calculations`，核对内容哈希、来源、分支、单位后直接渲染该次结果。选用哪个区间由分析者说明理由。
 
 `analyze` 和 `export` 支持独立复算。BET、Langmuir 和 t-Plot 分别可传 `useReportPoints: true`，从 PDF 原表（t-Plot 只取标记行）匹配实测吸附支；匹配失败不套默认值。范围按六位小数闭区间比较，回归使用原点。两点能确定直线，但不足以证明区间线性。
 
 - Langmuir 以绝对压力 Pc（mmHg）拟合 Pc/Q 对 Pc。默认 `minPressureMmHg: 0.001`、`maxPressureMmHg: 760`。若指定 `minPP0` 或 `maxPP0`，改用相对压力筛选。无绝对压力时须提供经确认的 `saturationMmHg`。
+  绝对压力模式可传 `isothermRangeMmHg: [下限, 上限]`，与拟合区间取交集。`excludeAdsorptionPoints` 为按原吸附支顺序从 1 开始的排除点号，筛选后不重新编号。两者均不能与 `useReportPoints` 混用。`selection` 记录设置、交集、实际压力范围、选点及未选原因。
 - t-Plot 指定 `thickness`：`type-1`、`harkins-jura`、`halsey`、`broekhoff-de-boer` 或 `carbon-black-stsa`。软件回退范围为 P/P0 0.01–0.999、厚度 0–100 Å。按实报设置 `minThicknessA`、`maxThicknessA` 和压力区间或使用原表标记。多点按软件迭代加权。`areaCorrection` 为面积校正因子，`totalArea` 可用同次 `bet`（默认）、`langmuir` 或已确认的总面积（m²/g）。
 
 `evidence` 只读取有来源的样品、点数、压力特征、原表及可计算的 BET 回归量，返回空 `artifacts`。诊断、适用性和交付范围由模型结合[分析资料库](../corax/skills/device-automation/references/gas_adsorption_kb/README.md)判断。
@@ -23,7 +26,7 @@ Excel 的概要、等温线表和线性/对数图参照实验报告组织，图�
 
 `report` 支持 `source.type: "xlsx"`。本应用导出的带版本描述的点表可直接读回；其他工作簿需要在 `source.mapping` 指定工作表、数据首末行、压力列、吸附量列、分支、气体、温度及单位。例如：`{"sheet":"吸附数据","firstRow":2,"lastRow":50,"pressureColumn":"B","uptakeColumn":"C","branch":"adsorption","gas":"N2","temperatureK":77.3,"uptakeUnit":"cm3(STP)/g"}`。混合分支表使用 `branch: {column, adsorption, desorption}` 指定两种标记。数值列和精度文本冲突时需人工核对。计算默认返回摘要，完整数组保存在 `resultsPath`。
 
-`report` 按意图选择动作：`inspect` 只读取 SAM/PDF 概要；`analyze` 必须指定 `calculations`；`export` 必须指定 `output.formats`，可附带 `calculations` 在同一次调用中完成拟合和交付。`supplement` 针对 PDF，用 `targets` 指定需要补齐的项目，也可附带输出格式。`get_points` 分页读取 PDF 点表；`list_models`、`inspect_model`、`list_ads` 查询资源。
+`report` 按意图选择动作：`inspect` 只读取 PDF/XLSX 概要；`analyze` 必须指定 `calculations`；`export` 必须指定 `output.formats`，可附带 `calculations` 在同一次调用中完成拟合和交付。`supplement` 针对 PDF，用 `targets` 指定需要补齐的项目，也可附带输出格式。`get_points` 分页读取 PDF 点表；`list_models`、`inspect_model`、`list_ads` 查询资源。
 
 ```json
 {

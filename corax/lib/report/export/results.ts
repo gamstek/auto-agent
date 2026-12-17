@@ -11,6 +11,7 @@ export type ResultSource = {
 };
 import type { calculateIsotherm } from '../calculate';
 import { fittedPressureRange, fitUptakeUnit } from '../isotherm';
+import { bjhTable, presentedBands } from './pore-tables';
 
 export function summarizeSamResults(
   source: ResultSource,
@@ -25,10 +26,30 @@ export function summarizeSamResults(
         branch: r.branch,
         error: r.error,
       };
+    if (r.model === 'HK') {
+      const { distribution, properties, instrumentMedianAngstrom: _raw, ...summary } = r;
+      return {
+        ...summary,
+        densityConversionFactor: properties.densityConversionFactor,
+        maxPP0: distribution.at(-1)!.pp0,
+      };
+    }
+    if (r.model === 'DR' || r.model === 'DA') {
+      const { fitRows, properties, ...summary } = r;
+      return {
+        ...summary,
+        densityConversionFactor: properties.densityConversionFactor,
+        selectedWindow: fittedPressureRange(fitRows),
+      };
+    }
     if (r.model === 'NLDFT')
       return {
         model: r.model,
         modelId: r.kernel.modelId,
+        geometry: r.kernel.geometryCode,
+        geometryTransitions: r.kernel.geometryTransitions,
+        kernelWidthRangeAngstrom: r.kernel.poreWidthRangeAngstrom,
+        diagnostics: r.diagnostics,
         branch: r.branch,
         sourcePointCount: branches[r.branch].length,
         fitPointCount: r.fitPointCount,
@@ -52,7 +73,7 @@ export function summarizeSamResults(
         rmse: r.rmse,
         converged: r.converged,
         totalPoreVolumeCm3G: r.totalPoreVolumeCm3G,
-        poreBands: r.poreBands,
+        poreBands: presentedBands(r),
       };
     if (r.model === 'Langmuir')
       return {
@@ -63,6 +84,16 @@ export function summarizeSamResults(
         windowUnit: r.windowUnit,
         areaErrorM2G: r.areaErrorM2G,
         selectedWindow: r.selectedWindow,
+        selection: r.selection,
+        actualPressureMmHg: r.selection?.actualPressureMmHg ?? [
+          Math.min(...r.fitRows.map((p) => p.x)),
+          Math.max(...r.fitRows.map((p) => p.x)),
+        ],
+        slope: r.slope,
+        slopeError: r.slopeError,
+        intercept: r.intercept,
+        interceptError: r.interceptError,
+        correlation: r.correlation,
         qm: r.qm,
         bPerMmHg: r.bPerMmHg,
         rSquared: r.rSquared,
@@ -74,6 +105,15 @@ export function summarizeSamResults(
         branch: r.branch,
         fitPointCount: r.fitPointCount,
         thickness: r.thickness,
+        actualPressureRange: r.actualPressureRange,
+        actualThicknessRangeAngstrom: [r.minThicknessA, r.maxThicknessA],
+        branchOverlapCount: r.branchGaps.length,
+        maxAbsBranchGapCm3StpG: r.branchGaps.length
+          ? Math.max(...r.branchGaps.map((g) => Math.abs(g.desorptionMinusAdsorption)))
+          : null,
+        fourPointWindowCount: r.fourPointWindows.length,
+        fourPointWindows: r.fourPointWindows.length <= 24 ? r.fourPointWindows : undefined,
+        correlation: r.correlation,
         areaCorrection: r.areaCorrection,
         converged: r.converged,
         selectedWindow: r.selectedWindow,
@@ -88,6 +128,11 @@ export function summarizeSamResults(
           model: r.model,
           branch: r.branch,
           status: r.status,
+          selectionDescription: r.parameters.useReportPoints
+            ? `沿用原报告选点（${r.fitPointCount} 点，P/P₀ ${r.parameters.minPP0}–${r.parameters.maxPP0}）`
+            : r.betsiEnabled
+              ? 'BETSI 自动选点'
+              : '按相对压力区间选点',
           fitPointCount: r.fitPointCount,
           areaM2G: r.areaM2G,
           areaErrorM2G: r.areaErrorM2G,
@@ -103,6 +148,7 @@ export function summarizeSamResults(
           totalPoreVolumeCm3G: r.totalPoreVolumeCm3G,
           totalAreaM2G: r.totalAreaM2G,
           rangeMode: r.parameters.rangeMode,
+          ...(r.distribution.length <= 20 ? { binTable: bjhTable(r.distribution) } : {}),
         };
   });
 }

@@ -3,21 +3,49 @@ import { inReportRange } from './report-range';
 
 // Printed isotherms normally lack the target column. Preserve the observed
 // pressure even when a target is available; it is what enters the formula.
-export function singlePointBet(points: Point[], crossSectionNm2: number) {
+export function singlePointBet(
+  points: Point[],
+  crossSectionNm2: number,
+  threshold: number | 'rouquerol' = 0.3,
+) {
+  const valid = points.filter((p) => p.pp0 > 0 && p.pp0 < 1 && p.uptake > 0);
+  const q = (p: Point) => p.uptake * (1 - p.pp0);
   let chosen: Point | undefined;
-  for (const p of points) {
-    if (
-      p.targetPP0 === 0.3 ||
-      !chosen ||
-      (chosen.targetPP0 !== 0.3 && Math.abs(p.pp0 - 0.3) < Math.abs(chosen.pp0 - 0.3))
-    )
-      chosen = p;
-  }
+  if (threshold === 'rouquerol') {
+    valid.sort((a, b) => a.pp0 - b.pp0);
+    chosen = valid.find(
+      (p, i) =>
+        i > 0 &&
+        i + 1 < valid.length &&
+        p.pp0 > valid[i - 1].pp0 &&
+        p.pp0 < valid[i + 1].pp0 &&
+        q(valid[i - 1]) < q(p) &&
+        q(p) > q(valid[i + 1]),
+    );
+  } else
+    for (const p of valid) {
+      if (
+        p.targetPP0 === threshold ||
+        !chosen ||
+        (chosen.targetPP0 !== threshold &&
+          Math.abs(p.pp0 - threshold) < Math.abs(chosen.pp0 - threshold))
+      )
+        chosen = p;
+    }
   if (!chosen) return null;
   const qm = (1 - chosen.pp0) * chosen.uptake;
   return {
-    selection: chosen.targetPP0 === 0.3 ? 'target' : 'nearest',
-    pp0: chosen.targetPP0 === 0.3 ? 0.3 : chosen.pp0,
+    selection:
+      threshold === 'rouquerol'
+        ? 'rouquerol'
+        : chosen.targetPP0 === threshold
+          ? 'target'
+          : 'nearest',
+    targetPP0: threshold === 'rouquerol' ? chosen.pp0 : threshold,
+    pp0: chosen.targetPP0 === threshold ? threshold : chosen.pp0,
+    ...(threshold === 'rouquerol' && {
+      globalMaximumPP0: valid.reduce((a, b) => (q(a) >= q(b) ? a : b)).pp0,
+    }),
     measuredPP0: chosen.pp0,
     qm,
     areaM2G: (qm * 6.02214076e23 * crossSectionNm2) / 2.2414e22,

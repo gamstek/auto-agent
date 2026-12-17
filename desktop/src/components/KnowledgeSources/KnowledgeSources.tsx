@@ -88,7 +88,7 @@ export function KnowledgeSources({
         {!sources.length && (
           <div className="knowledge-source-empty">
             <FolderOpen size={26} strokeWidth={1.2} />
-            <p>还没有资料来源</p>
+            <p>还没有文件或文件夹来源</p>
             <span>支持 Markdown、TXT 文件或文件夹</span>
           </div>
         )}

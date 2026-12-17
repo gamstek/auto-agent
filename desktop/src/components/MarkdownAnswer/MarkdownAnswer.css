@@ -7,6 +7,15 @@
 .markdown p {
   margin: 0 0 14px;
 }
+.markdown .markdown-sources {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.markdown .katex-display {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
 .markdown h1,
 .markdown h2,
 .markdown h3 {
@@ -41,13 +50,16 @@
   background: none;
   padding: 0;
 }
-.markdown table {
-  border-collapse: collapse;
-  display: block;
+.markdown-table-scroll {
   overflow: auto;
   max-width: 100%;
+  max-height: min(500px, 70vh);
+  margin: 12px 0;
+}
+.markdown table {
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 12px;
-  margin: 16px 0;
 }
 .markdown th,
 .markdown td {
@@ -58,6 +70,9 @@
 }
 .markdown th {
   background: #edf0f5;
+  position: sticky;
+  top: 0;
+  z-index: 1;
 }
 .markdown blockquote {
   border-left: 3px solid #ddd;

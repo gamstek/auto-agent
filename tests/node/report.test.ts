@@ -89,10 +89,125 @@ test('instrument tables retain printed time, continuation rows, selection marks 
   assert.equal(elapsedClock(undefined, '2026-11-26 00:08:58'), undefined);
 });
 
+test('DFT distinguishes uncovered bands, zero volume and a bin exactly at 50 nm', async () => {
+  const { sumPoreBands } = await import('../../corax/lib/report/solvers/pore-bands');
+  const { presentedBands } = await import('../../corax/lib/report/export/pore-tables');
+  const distribution = [10, 50, 500].map((widthAngstrom, i) => ({
+    widthAngstrom,
+    poreVolumeCm3G: i === 1 ? 0 : 1,
+  }));
+  const poreBands = sumPoreBands(distribution);
+  const rows = presentedBands({
+    distribution,
+    poreBands,
+    kernel: { poreWidthRangeAngstrom: [10, 500] },
+  });
+  assert.deepEqual(
+    rows.map((b) => b.volumeCm3G),
+    [null, null, 1, 0, 0, 1, null],
+  );
+  assert.deepEqual(
+    rows.map((b) => b.fraction),
+    [null, null, 0.5, 0, 0, 0.5, null],
+  );
+  assert.equal(poreBands.at(-1)!.cumulativeCm3G, 2);
+});
+
+test('DFT enforces physical kernel geometry and the Q002 pressure ceiling', async () => {
+  const results = await calculateIsotherm(
+    {
+      gas: 'N2',
+      temperatureK: 77.3,
+      uptakeUnit: 'cm3(STP)/g',
+      branches: {
+        adsorption: [0.001, 0.01, 0.1, 0.99].map((pp0, i) => ({ pp0, uptake: 50 + i })),
+        desorption: [],
+      },
+    },
+    {
+      nldft: [
+        { modelId: 'modelQ004', geometry: 0 },
+        { modelId: 'modelQ002', maxPP0: 0.99 },
+        { modelId: 'modelQ002', geometry: 0, lambda: 1, poreWidthEdgesNm: [1, 100] },
+      ],
+    },
+    undefined,
+    projectRoot,
+  );
+  assert.match(results[0].error!, /孔形编号应为 3/);
+  assert.match(results[1].error!, /0\.989/);
+  const fit = results[2];
+  assert.ok(fit.model === 'NLDFT' && fit.error === undefined);
+  assert.equal(fit.options.maxPP0, 0.989);
+  assert.ok(fit.diagnostics.lowPressureLogWeighted);
+  const { presentedBands } = await import('../../corax/lib/report/export/pore-tables');
+  assert.ok(presentedBands(fit).every((b) => !b.covered || b.coveredMaxWidthNm! <= 36.065));
+});
+
+test('restricted high pressure DFT cannot infer micropores from an inserted 20 Å grid point', async () => {
+  const { presentedBands } = await import('../../corax/lib/report/export/pore-tables');
+  const { commonGrid } = await import('../../corax/lib/report/solvers/dft-diagnostics');
+  const data = {
+    gas: 'N2',
+    temperatureK: 77.3,
+    uptakeUnit: 'cm3(STP)/g' as const,
+    branches: {
+      adsorption: [0.6, 0.64, 0.7, 0.78, 0.81, 0.86, 0.9, 0.94, 0.98].map((pp0, i) => ({
+        pp0,
+        uptake: 100 + i,
+      })),
+      desorption: [],
+    },
+  };
+  const [a, b] = await calculateIsotherm(
+    data,
+    {
+      nldft: [
+        { modelId: 'modelQ004', lambda: 100 },
+        { modelId: 'model003', lambda: 10 },
+      ],
+    },
+    undefined,
+    projectRoot,
+  );
+  assert.ok(
+    a.model === 'NLDFT' && a.error === undefined && b.model === 'NLDFT' && b.error === undefined,
+  );
+  assert.equal(a.diagnostics.microporeVolumeThrough2NmCm3G, null);
+  assert.ok(
+    presentedBands(a)
+      .slice(0, 3)
+      .every((p) => p.status === 'uncovered' && p.volumeCm3G === null),
+  );
+  const [common] = commonGrid(data, [
+    { id: 'a', result: a },
+    { id: 'b', result: b },
+  ]);
+  assert.ok(common.count >= 2 && common.models?.length === 2);
+  for (const model of common.models) assert.equal(model.predictions.length, common.count);
+});
+
+test('model-facing report schema uses homogeneous array items for all pressure ranges', async () => {
+  const { asSchema } = createRequire(resolve('corax/package.json'))('ai');
+  const schema = await asSchema(reportTool.inputSchema).jsonSchema;
+  const ranges = new Set<string>();
+  JSON.stringify(schema, (key, value) => {
+    if (key === 'items') assert.ok(!Array.isArray(value), 'provider rejects tuple items');
+    if (key === 'isothermRange' || key === 'isothermRangeMmHg') {
+      ranges.add(key);
+      assert.equal(value.items.type, 'number');
+      assert.equal(value.minItems, 2);
+      assert.equal(value.maxItems, 2);
+    }
+    return value;
+  });
+  assert.equal(ranges.size, 2);
+});
+
 test('report contract rejects incompatible requests before file IO', () => {
   const source = { type: 'pdf', path: 'fixture.pdf' };
   for (const invalid of [
-    ...['export', 'compare', 'analyze', 'plot'].map((action) => ({
+    ...['inspect', 'evidence', 'export', 'compare', 'analyze', 'plot'].map((action) => ({
       action,
       source: { type: 'sam', path: 'fixture.sam', uptakeUnit: 'mmol/g' },
       ...(action === 'export'
@@ -350,6 +465,14 @@ test('offline SAM model comparison persists full distributions and generates a s
       await assert.rejects(
         async () =>
           reportTool.execute!(
+            { action: 'inspect', source: { type: 'xlsx', path: legacy.reportExcel! } },
+            {} as never,
+          ),
+        /来自 SAM/,
+      );
+      await assert.rejects(
+        async () =>
+          reportTool.execute!(
             {
               action: 'export',
               source: { type: 'xlsx', path: legacy.reportExcel! },
@@ -372,19 +495,17 @@ test('offline SAM model comparison persists full distributions and generates a s
         [],
       );
       assert.ok(receipt.reportExcel);
-      const inspected = JSON.parse(
-        String(
-          await reportTool.execute!(
-            { action: 'inspect', source: { type: 'sam', path: file, uptakeUnit: 'mmol/g' } },
+      await assert.rejects(
+        async () =>
+          reportTool.execute!(
+            {
+              action: 'inspect',
+              source: { type: 'sam', path: file, uptakeUnit: 'mmol/g' },
+            } as never,
             {} as never,
           ),
-        ),
+        /不读取 SAM/,
       );
-      assert.deepEqual(inspected.sampleMetadata, {
-        massG: 0.1383,
-        portRaw: '2',
-        completedAt: '2026/11/26 14:54:02',
-      });
       const excel = createRequire(resolve('corax/package.json'))('exceljs');
       const wb = new excel.Workbook();
       await wb.xlsx.readFile(receipt.reportExcel);
@@ -946,10 +1067,10 @@ test('supplement PDF includes reported, blocked and pending requests beside a co
       const pdf = await task.promise;
       const content = await (await pdf.getPage(1)).getTextContent();
       const text = content.items.map((item: { str?: string }) => item.str ?? '').join(' ');
-      assert.match(text, /bet: calculated/);
-      assert.match(text, /bjh_adsorption: reported/);
-      assert.match(text, /bjh_desorption: blocked \| Missing desorption measurements/);
-      assert.match(text, /nldft: needs_model \| Choose a model kernel/);
+      assert.match(text, /BET: calculated/);
+      assert.match(text, /BJH adsorption: reported/);
+      assert.match(text, /BJH desorption: blocked \| Missing desorption measurements/);
+      assert.match(text, /NLDFT: model required \| Choose a model kernel/);
       assert.match(text, /No usable desorption data points/);
       const details = await (await pdf.getPage(2)).getTextContent();
       const detailsText = details.items.map((item: { str?: string }) => item.str ?? '').join(' ');
@@ -1090,6 +1211,25 @@ test('all bundled G12 models resolve by ID and pass integrity and response check
   }
 });
 
+test('printed SAM paths stay internal to PDF matching', { skip: !pdfPath }, async () => {
+  const path = pdfPath!;
+  const printed = (await readReport(path)).sample.sam;
+  assert.ok(printed);
+  const source = { type: 'pdf' as const, path };
+  for (const action of ['inspect', 'evidence', 'get_points'] as const) {
+    const request =
+      action === 'get_points'
+        ? { action, source }
+        : { action, source: { ...source, expectedSamName: printed.split(/[\\/]/).at(-1) } };
+    const result = JSON.parse(
+      String(await reportTool.execute!(reportInput.parse(request), {} as never)),
+    );
+    assert.ok(result.sample);
+    assert.equal('sam' in result.sample, false);
+    assert.equal(JSON.stringify(result).includes(printed), false);
+  }
+});
+
 test(
   'local SiCOPE PDF and built-in G12 model: parse, BET parity and independent NLDFT',
   { skip: !pdfPath },
@@ -1185,6 +1325,7 @@ test(
       assert.deepEqual(out.exportErrors, {});
       const [bet, lang, t, ads, des] = out.comparison;
       assert.deepEqual([bet.fitPointCount, lang.fitPointCount, t.fitPointCount], [10, 34, 8]);
+      assert.match(bet.selectionDescription, /沿用原报告选点（10 点/);
       for (const [value, reference] of [
         [bet.areaM2G, 322.0761],
         [bet.areaErrorM2G, 2.5925],
@@ -1199,6 +1340,11 @@ test(
       const book = new (createRequire(resolve('corax/package.json'))('exceljs').Workbook)();
       await book.xlsx.readFile(out.reportExcel);
       assert.equal(book.getWorksheet('计算结果').rowCount, 6);
+      assert.equal(book.getWorksheet('计算结果').getCell('C2').value, '吸附支');
+      assert.match(
+        JSON.stringify(book.getWorksheet('概要报告').getSheetValues()),
+        /沿用原报告选点/,
+      );
       assert.equal(book.getWorksheet('原表2 BET 原报告数据'), undefined);
       assert.ok(Math.abs(book.getWorksheet('计算结果').getCell('H3').value - 1470.5665) < 0.001);
       assert.equal((await readFile(out.reportPdf)).subarray(0, 5).toString(), '%PDF-');
@@ -1363,7 +1509,11 @@ test(
     assert.ok(Math.abs(bet.areaM2G! - 1786.7436) < 0.001);
     assert.match(des.error!, /脱附/);
     assert.ok(fit.model === 'NLDFT' && 'poreBands' in fit && fit.poreBands);
-    assert.ok(Math.abs(fit.poreBands[1].volumeCm3G - 0.2870779) < 0.0001);
+    assert.deepEqual(
+      fit.poreBands.map((b) => b.maxWidthNm),
+      [0.7, 1, 2, 5, 10, 50, null],
+    );
+    assert.ok(Math.abs(fit.poreBands[2].volumeCm3G - 0.2870779) < 0.0001);
     const dir = await mkdtemp(join(tmpdir(), 'report-supplement-'));
     try {
       const path = await exportSupplementPdf(dir, report, results);

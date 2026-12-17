@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { openWorkbook, excelRange } from '../../documents/excel';
 import { isothermSchema } from '../contracts';
+import { reportLabel } from '../display';
 import {
   displaySheet,
   firstDisplayRow,
@@ -176,6 +177,7 @@ export async function readExcelIsotherm(input: z.infer<typeof excelSource>, sign
         ['F', branch],
       ] as const) {
         const shown = display.getCell(col + row).value;
+        if (col === 'F' && shown === reportLabel(branch)) continue;
         if (
           shown !== value &&
           !(typeof value === 'number' && shown === Number(value.toPrecision(15)))

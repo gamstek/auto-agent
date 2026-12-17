@@ -6,6 +6,7 @@ import type {
 } from '@auto-agent/desktop-protocol';
 import './ChatTool.css';
 import { ProcessingLabel } from '../ProcessingLabel/ProcessingLabel';
+import { ProcessCopy } from '../ProcessCopy/ProcessCopy';
 
 const statusLabels: Record<ChatCallState['status'], string> = {
   running: '执行中',
@@ -178,6 +179,17 @@ export function ChatTool({
               子 Agent：{agent.name} · <code>{agent.sessionId}</code>
             </p>
           ))}
+        <ProcessCopy
+          label="复制工具调用记录"
+          content={() =>
+            [
+              `${metadata?.label ?? name} · ${status}`,
+              `调用参数：\n${json(part.state === 'input-streaming' ? part.inputText : input)}`,
+              ...(output === undefined ? [] : [`返回结果：\n${json(output)}`]),
+              ...(callState.errorText ? [`错误：${callState.errorText}`] : []),
+            ].join('\n\n')
+          }
+        />
       </div>
     </details>
   );

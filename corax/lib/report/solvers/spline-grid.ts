@@ -3,6 +3,7 @@ import type { Point } from '../isotherm';
 import { stpVolumePerMmol } from '../isotherm';
 import { setImmediate } from 'node:timers/promises';
 import { regularizationScan } from './regularization';
+import { defaultPoreEdgesNm } from './pore-bands';
 
 // Reconstruct density per log-width with 70 nonnegative cubic spline weights.
 // Physical lambda multiplies integrated spline curvature, without column normalization.
@@ -122,7 +123,7 @@ export async function fitSplineGrid(
   source: Point[],
   lambda: number | undefined,
   signal?: AbortSignal,
-  edges = [1, 2, 5, 10, 20, 100],
+  edges = defaultPoreEdgesNm,
   scanLambda = 0.2,
   gridStart: 'gas' | 'kernel' = 'gas',
 ) {
@@ -363,6 +364,13 @@ export async function fitSplineGrid(
   });
   return {
     poreBands,
+    // Keep native integrations for parity, separately bound the bins supported by measured transitions.
+    supportAngstrom: [k.widths[firstTransition], k.widths[last]],
+    supportBaseline:
+      firstTransition === 0
+        ? 0
+        : Math.min(total, Math.max(0, cumulativeAt(k.widths[firstTransition]))),
+    volumeThrough20Angstrom: Math.min(total, Math.max(0, cumulativeAt(20))),
     gridStart,
     gridMinWidthAngstrom: minWidth,
     method: 'sicope-logwidth-spline-nnls-v3',

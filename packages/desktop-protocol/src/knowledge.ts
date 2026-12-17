@@ -33,6 +33,7 @@ export interface KnowledgeSourceState {
   message?: string;
 }
 export interface KnowledgePageEntry {
+  chatSource?: boolean;
   path: string;
   title: string;
   type: string;
