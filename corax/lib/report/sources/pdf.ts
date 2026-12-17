@@ -140,7 +140,7 @@ export function parseReportPages(pages: SectionPage[]) {
   const hkPages = pages.filter(({ lines }) => lines.some((line) => hkHeading.test(line)));
   const hkMetrics = hkPages.flatMap(metricsOnPage);
   const hkPoints = hkPages.flatMap(({ lines, page }) => {
-    const headerIndex = lines.findIndex((line) => /孔宽.*累积孔体积.*微分孔体积/.test(line));
+    const headerIndex = lines.findIndex((line) => /孔宽.*累积孔体积.*微分/.test(line));
     if (headerIndex < 0) return [];
     const header = lines
       .slice(headerIndex, headerIndex + 3)
@@ -160,6 +160,9 @@ export function parseReportPages(pages: SectionPage[]) {
       return [
         {
           page,
+          smoothed: header.includes('平滑微分'),
+          pressureMmHg: Number(cols[0]),
+          uptake: Number(cols[2]),
           pp0: Number(cols[1]),
           width: Number(cols[3]),
           widthUnit,
@@ -315,6 +318,15 @@ export function parseReportPages(pages: SectionPage[]) {
     ),
     printed,
     hkMetrics,
+    hkSettings: hkPages.flatMap(({ lines, page }) =>
+      lines
+        .filter((line) =>
+          /孔结构|平滑微分|相对压力范围|色散常数|分散常数|转换因子|相互作用参数|样品密度|吸附质密度|Cheng.Yang/.test(
+            line,
+          ),
+        )
+        .map((text) => ({ page, text })),
+    ),
     hkPoints,
     modelSections: pages.flatMap(({ page, lines }) =>
       lines.flatMap<ModelSection>((line) => {

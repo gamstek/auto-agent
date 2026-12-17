@@ -40,11 +40,11 @@ const labels: Record<string, [string, string]> = {
   bjh_adsorption: ['BJH 吸附支', 'BJH adsorption'],
   bjh_desorption: ['BJH 脱附支', 'BJH desorption'],
   nldft: ['NLDFT', 'NLDFT'],
-  calculate: ['补算，见计算结果', 'See calculation results'],
+  calculate: ['见分析结果', 'See analysis results'],
   reported: ['原报告已提供', 'reported'],
   blocked: ['前置条件未满足', 'blocked'],
   needs_model: ['待确认模型核', 'model required'],
-  ok: ['已计算', 'Calculated'],
+  ok: ['分析完成', 'Completed'],
   warning: ['见诊断说明', 'See notes'],
   invalid: ['无效', 'Invalid'],
 };

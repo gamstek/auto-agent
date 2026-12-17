@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { calculateIsotherm } from '../../corax/lib/report/calculate';
-import { fitHk } from '../../corax/lib/report/solvers/hk';
+import { fitHk, matchHkAdsorbent } from '../../corax/lib/report/solvers/hk';
 import { fitDubinin } from '../../corax/lib/report/solvers/dubinin';
 import { readReport } from '../../corax/lib/report/sources/pdf';
 
@@ -72,7 +72,9 @@ test('Cheng-Yang validates the calibration, saturation and monotonicity separate
   assert.ok(Math.abs(corrected(points).correction!.qm - 100) < 1e-8);
   assert.throws(() => corrected(points.map((p) => ({ ...p, uptake: p.pp0 ** 2 }))), /60052/);
   assert.throws(() => corrected([{ pp0: 0.0002, uptake: 101 }, ...points]), /60053/);
-  assert.throws(() => corrected([{ pp0: 0.0011, uptake: 95 }, ...points]), /60054/);
+  const reversed = corrected([{ pp0: 0.0011, uptake: 95 }, ...points]);
+  assert.ok(reversed.warnings.some((w) => w.startsWith('60054')));
+  assert.ok(reversed.correction);
   assert.throws(() => fitHk(points, {}, 'KR', 77.3, 0.001), /势能参数/);
 });
 
@@ -100,6 +102,70 @@ test('HK separates median bounds from non-unique crossings for multiple fluids',
 });
 
 const dir = process.env.SICOPE_MODEL_REFERENCE_DIR;
+test('HK distinguishes slit geometry from solid dispersion and honours manually entered interaction', () => {
+  assert.equal(matchHkAdsorbent('N2', 77.3, 6.036e-59, 3.4), 2);
+  assert.equal(matchHkAdsorbent('N2', 77.3, 1.562e-58, 3.4), 3);
+  const run = (currentAdsorbent: number, enteredInteractionParameter?: number) =>
+    fitHk(
+      curve(2).map((p, i) => ({ ...p, uptake: (i + 1) * 20 })),
+      { currentAdsorbent, enteredInteractionParameter },
+      'N2',
+      77.3,
+      0.0015468,
+    );
+  assert.equal(run(2).medianStatus, 'interpolated');
+  assert.notEqual(run(2).medianAngstrom, run(3).medianAngstrom);
+  assert.equal(run(3, 2.84e-43).medianAngstrom, run(2, 2.84e-43).medianAngstrom);
+  assert.notEqual(run(2).medianAngstrom, run(2, 2.84e-43).medianAngstrom);
+});
+const smoothReport = process.env.SICOPE_SMOOTH_HK_PDF;
+test(
+  'SiCOPE smoothed slit table matches independent inversion across page breaks',
+  { skip: !smoothReport },
+  async () => {
+    const { branches, hkPoints, sample } = await readReport(smoothReport!);
+    const cylinder = { poreGeometry: 1, bSmoothDifferentials: true };
+    const sf = fitHk(branches.adsorption, cylinder, 'N2', 77.3, 0.0015468);
+    assert.equal(sf.medianAngstrom!.toFixed(3), '9.482');
+    const printed = [
+      5.721, 6.009, 6.219, 6.508, 6.738, 6.981, 7.222, 7.554, 7.798, 7.972, 8.216, 8.483, 8.787,
+    ];
+    printed.forEach((width, i) =>
+      assert.ok(Math.abs(sf.distribution[i].widthAngstrom - width) < 0.0006),
+    );
+    for (const enteredInteractionParameter of [undefined, 2.84e-43]) {
+      const corrected = fitHk(
+        branches.adsorption,
+        { ...cylinder, enteredInteractionParameter, applyChengYangCorrection: true },
+        'N2',
+        77.3,
+        0.0015468,
+      );
+      assert.equal(corrected.correction?.pressureUnit, 'mmHg');
+      assert.equal(corrected.fitPointCount, 28);
+      assert.deepEqual(corrected.omittedDifferentialPP0, [0.144305541, 0.163280448]);
+      assert.ok(corrected.warnings.some((w) => w.startsWith('60054')));
+      assert.equal(corrected.totalPoreVolumeCm3G, sf.totalPoreVolumeCm3G);
+    }
+    const fit = fitHk(
+      branches.adsorption,
+      { currentAdsorbent: 2, bSmoothDifferentials: true },
+      sample.gas!,
+      sample.temperatureK!,
+      0.0015468,
+    );
+    assert.ok(new Set(hkPoints.map((p) => p.page)).size > 1);
+    assert.equal(hkPoints.length, fit.distribution.length);
+    for (const [i, p] of hkPoints.entries()) {
+      const row = fit.distribution[i];
+      assert.ok(p.smoothed);
+      assert.equal(row.pp0, p.pp0);
+      assert.equal(+row.widthAngstrom.toFixed(3), p.width);
+      assert.equal(+row.cumulativeCm3G.toFixed(4), p.cumulativeVolume);
+      assert.equal(+row.differential.toFixed(4), p.differentialVolume);
+    }
+  },
+);
 test('SiCOPE micropore summaries from the adsorption branch alone', { skip: !dir }, async () => {
   const file = (await readdir(dir!)).find((f) => f.includes('HK-狭缝'))!;
   const { branches } = await readReport(join(dir!, file));

@@ -5,6 +5,15 @@ import { SessionTitles } from '../lib/session-titles';
 
 const PAGE_SIZE = 50;
 
+function recentFirst(rows: Session[]) {
+  const latest = new Map<string, Session>();
+  for (const row of rows) {
+    const prior = latest.get(row.id);
+    if (!prior || row.updatedAt >= prior.updatedAt) latest.set(row.id, row);
+  }
+  return [...latest.values()].sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
+}
+
 export function useSessions() {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [loading, setLoading] = useState(false);
@@ -15,6 +24,7 @@ export function useSessions() {
   const fetching = useRef(false);
   const epoch = useRef(0);
   const refreshPromise = useRef<Promise<Session[]> | null>(null);
+  const refreshPending = useRef(false);
   const titleRevision = useRef(0);
   const titleChanges = useRef(new Map<string, { revision: number; title: string }>());
   const [titles] = useState(
@@ -42,6 +52,8 @@ export function useSessions() {
 
   const refreshSessions = useCallback((): Promise<Session[]> => {
     if (refreshPromise.current) {
+      // An update arriving after the server read its snapshot needs a trailing read.
+      refreshPending.current = true;
       chatTrace('session-list').mark('joined');
       return refreshPromise.current;
     }
@@ -63,10 +75,7 @@ export function useSessions() {
           batch = await api<Session[]>(`/session?limit=${PAGE_SIZE}&offset=${rows.length}`);
           rows.push(...batch);
         } while (batch.length === PAGE_SIZE && rows.length < count);
-        const mergedRows = mergeTitles(
-          [...new Map(rows.map((session) => [session.id, session])).values()],
-          titlesStarted,
-        );
+        const mergedRows = mergeTitles(recentFirst(rows), titlesStarted);
         if (request === epoch.current) {
           cursor.current = rows.length;
           more.current = batch.length === PAGE_SIZE;
@@ -86,6 +95,10 @@ export function useSessions() {
           setLoading(false);
         }
         refreshPromise.current = null;
+        if (refreshPending.current) {
+          refreshPending.current = false;
+          void refreshSessions().catch(() => {});
+        }
         trace.mark('end');
       }
     })();
@@ -107,11 +120,7 @@ export function useSessions() {
       cursor.current = offset + batch.length;
       more.current = batch.length === PAGE_SIZE;
       setHasMore(more.current);
-      setSessions((previous) => {
-        const merged = new Map(previous.map((session) => [session.id, session]));
-        for (const session of mergeTitles(batch, titlesStarted)) merged.set(session.id, session);
-        return [...merged.values()];
-      });
+      setSessions((previous) => recentFirst([...previous, ...mergeTitles(batch, titlesStarted)]));
     } catch (cause) {
       if (request === epoch.current) setError(errorText(cause));
     } finally {

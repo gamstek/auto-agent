@@ -428,17 +428,6 @@ export function App() {
                   <InstrumentIcon size={18} />
                 </IconButton>
               )}
-              <IconButton
-                className="toolbar-new"
-                label="开启新对话"
-                title="开启新对话"
-                onClick={() => {
-                  newSession();
-                  setSettings(false);
-                }}
-              >
-                <MessageSquarePlus size={18} />
-              </IconButton>
             </div>
           </div>
         )}

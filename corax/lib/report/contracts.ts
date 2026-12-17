@@ -57,6 +57,14 @@ export const calculationOptionsSchema = z.object({
         .describe('0 磷酸铝，1 硅铝酸盐，2 Ross/Olivier 碳，3 原始 HK 碳，4 沸石'),
       // Model providers require a single items schema, not draft-7 tuple arrays.
       isothermRange: z.array(pressure).length(2).optional().describe('相对压力 [下限, 上限]'),
+      enteredInteractionParameter: z
+        .number()
+        .positive()
+        .optional()
+        .describe(
+          '仅在用户明确选择手动输入时填写（erg·cm⁴）。仪器选择“计算”时省略，使用物性完整精度，显示值已舍入。',
+        ),
+      bSmoothDifferentials: z.boolean().optional().describe('按仪器的平滑等温线计算微分孔体积。'),
       applyChengYangCorrection: z.boolean().optional(),
       HKRangeStart: pressure.optional(),
       HKRangeEnd: pressure.optional(),
@@ -72,10 +80,23 @@ export const calculationOptionsSchema = z.object({
     .optional(),
   langmuir: z
     .strictObject({
-      ...pressureRange,
+      minPressureMmHg: z
+        .number()
+        .nonnegative()
+        .optional()
+        .describe('SiCOPE 拟合压力下限 (mmHg)。下限为 0 时传 0，省略默认 0.001。'),
+      maxPressureMmHg: z
+        .number()
+        .positive()
+        .optional()
+        .describe('SiCOPE 拟合压力上限 (mmHg)，可小于 1。'),
+      pressureUnit: z
+        .enum(['mmHg', 'P/P0'])
+        .optional()
+        .describe('Langmuir 拟合范围默认 mmHg。仅在明确按相对压力筛选时指定 P/P0。'),
+      minPP0: pressure.optional().describe('仅用于明确指定 P/P0 的相对压力下限。'),
+      maxPP0: pressure.optional().describe('仅用于明确指定 P/P0 的相对压力上限。'),
       useReportPoints: reportPoints,
-      minPressureMmHg: z.number().nonnegative().optional(),
-      maxPressureMmHg: z.number().positive().optional(),
       isothermRangeMmHg: z
         .array(z.number().nonnegative())
         .length(2)

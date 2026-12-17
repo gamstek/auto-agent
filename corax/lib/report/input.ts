@@ -38,6 +38,17 @@ const output = z.strictObject({
 });
 const calculations = calculationOptionsSchema
   .strict()
+  .superRefine(({ langmuir }, ctx) => {
+    if (!langmuir) return;
+    const relative = langmuir.minPP0 !== undefined || langmuir.maxPP0 !== undefined;
+    if (relative !== (langmuir.pressureUnit === 'P/P0'))
+      ctx.addIssue({
+        code: 'custom',
+        path: ['langmuir'],
+        message:
+          'Langmuir 拟合范围默认是 mmHg，请使用 minPressureMmHg、maxPressureMmHg。明确按相对压力选点时，使用 pressureUnit="P/P0" 和 minPP0、maxPP0。',
+      });
+  })
   .refine(
     (c) => !!(c.bet || c.bjh || c.nldft || c.langmuir || c.tplot || c.hk || c.dr || c.da),
     '请指定至少一种计算方法；只读取数据时省略 calculations。',

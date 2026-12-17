@@ -1,6 +1,8 @@
 import type { CalculationOptions } from '../contracts';
 import type { Point } from '../isotherm';
 import { regress } from './linear-models';
+import { inReportRange } from './report-range';
+import { smoothPressures } from './hk-smoothing';
 
 // Diameters in Å, polarizability/susceptibility in cm³, surface density in cm⁻².
 type Species = [number, number, number, number, number];
@@ -40,7 +42,13 @@ function cylinder(t: number) {
   throw new Error('SF 圆柱孔级数未收敛。');
 }
 
-function potential(geometry: number, solid: Species, fluid: Species, temperature: number) {
+function potential(
+  geometry: number,
+  solid: Species,
+  fluid: Species,
+  temperature: number,
+  entered?: number,
+) {
   const [ds, zs, as, cs, ns] = solid,
     [da, za, aa, ca, na] = fluid;
   const d = (ds + da) / 2,
@@ -50,19 +58,62 @@ function potential(geometry: number, solid: Species, fluid: Species, temperature
     guest = na * 1.5 * mc2 * aa * ca;
   const scale = 1e32 / (1.380649e-16 * temperature);
   const integral = (x: number) => sigma ** 6 / (9 * x ** 9) - 1 / (3 * x ** 3);
-  return (width: number) => {
+  const interactionParameter = entered ?? wall + guest;
+  const evaluate = (width: number) => {
     const gap = width - da;
-    if (geometry === 0) return (scale * (wall + guest) * (integral(d) - integral(d + gap))) / gap;
+    if (geometry === 0)
+      return (scale * interactionParameter * (integral(d) - integral(d + gap))) / gap;
     // SiCOPE reports R - ds for spheres, 2R - ds for cylinders.
     const radius = (width + ds) / (geometry === 1 ? 2 : 1),
       t = d / radius;
-    if (geometry === 1) return (scale * (wall + guest) * cylinder(t)) / d ** 4;
+    if (geometry === 1) return (scale * interactionParameter * cylinder(t)) / d ** 4;
     // Cheng–Yang spherical cavity: integrate both dispersion terms over the accessible volume.
     const population = (wall * radius ** 2) / d ** 6 + (guest * (radius - d) ** 2) / da ** 6;
     const delta = (n: number) => t ** -n - (2 - t) ** -n;
     const attractive = t ** 6 * (delta(3) / 12 - delta(2) / 8);
     const repulsive = t ** 12 * (delta(9) / 90 - delta(8) / 80);
     return (scale * 6 * Math.PI * population * (repulsive - attractive)) / (1 - t) ** 3;
+  };
+  return {
+    evaluate,
+    interactionParameter,
+    solidDispersion: wall / ns,
+    fluidDispersion: guest / na,
+  };
+}
+
+// A slit heading describes geometry only. Match a preset by its printed physical
+// parameters at the report's precision, never by the resulting pore width.
+export function matchHkAdsorbent(gas: string, temp: number, dispersion: number, diameter: number) {
+  if (!['N2', 'AR', 'CO2'].includes(gas)) return;
+  let fluid: Species;
+  try {
+    fluid = adsorptive(gas, temp);
+  } catch {
+    return;
+  }
+  const matches = solids.flatMap((solid, id) =>
+    solid[0] === diameter &&
+    Number(potential(0, solid, fluid, temp).solidDispersion.toPrecision(4)) === dispersion
+      ? [id]
+      : [],
+  );
+  if (matches.length === 1) return matches[0];
+}
+
+// Instrument slit inversion brackets the centre-to-centre distance, not free width.
+function slitInverse(evaluate: (width: number) => number, ds: number, da: number) {
+  return (target: number) => {
+    let lo = (ds + da) / 2 + 1e-8,
+      hi = 30;
+    for (let i = 0; i < 50; i++) {
+      const mid = (lo + hi) / 2;
+      if (evaluate(mid - ds) > target) hi = mid;
+      else lo = mid;
+    }
+    if (hi - ds <= da) return 0;
+    if (hi >= 30 - 1e-10) return inverse(evaluate, da)(target);
+    return hi - ds;
   };
 }
 
@@ -94,13 +145,27 @@ function inverse(evaluate: (width: number) => number, diameter: number) {
 }
 
 function calibration(points: Point[], start: number, end: number) {
-  const rows = points.filter((p) => p.pp0 >= start && p.pp0 <= end && p.uptake > 0 && p.pp0 < 1);
+  const rows = points.filter((p) => inReportRange(p.pp0, start, end) && p.uptake > 0 && p.pp0 < 1);
   if (new Set(rows.map((p) => p.pp0)).size < 4)
     throw new Error('60051：Cheng-Yang 校正需要至少 4 个不同压力的有效点。');
   try {
-    const fit = regress(rows.map((p) => ({ ...p, x: p.pp0, y: p.pp0 / p.uptake })));
+    // G12 filters by relative pressure but regresses absolute pressure against P/Q.
+    const absolute = rows.every((p) => p.pressureMmHg !== undefined && p.pressureMmHg > 0);
+    const fit = regress(
+      rows.map((p) => {
+        const x = absolute ? p.pressureMmHg! : p.pp0;
+        return { ...p, x, y: x / p.uptake };
+      }),
+    );
     if (fit.slope > 0 && fit.correlation > 0.98 && Number.isFinite(1 / fit.slope))
-      return { qm: 1 / fit.slope, correlation: fit.correlation, start, end, count: rows.length };
+      return {
+        qm: 1 / fit.slope,
+        correlation: fit.correlation,
+        start,
+        end,
+        count: rows.length,
+        pressureUnit: absolute ? 'mmHg' : 'P/P0',
+      };
   } catch {
     /* A degenerate fit also fails the Langmuir gate. */
   }
@@ -120,7 +185,7 @@ export function fitHk(
     isothermRange = [1e-9, 0.18],
     applyChengYangCorrection = false,
     HKRangeStart = 0.02,
-    HKRangeEnd = 0.2,
+    HKRangeEnd = Math.max(0.2, isothermRange[1]),
   } = options;
   const [min, max] = isothermRange;
   if (min >= max || max >= 1) throw new Error('请核对 HK 相对压力区间。');
@@ -128,43 +193,83 @@ export function fitHk(
     .filter((p) => p.pp0 >= min && p.pp0 <= max && p.uptake > 0)
     .sort((a, b) => a.pp0 - b.pp0);
   const fluid = adsorptive(gas, temperature);
-  const solve = inverse(
-    potential(poreGeometry, solids[currentAdsorbent], fluid, temperature),
-    poreGeometry === 2 ? 5 - solids[currentAdsorbent][0] : fluid[0],
+  if (rows.length < 2) throw new Error('HK 区间内可反解孔宽的点不足两个。');
+  if (poreGeometry === 2 && options.enteredInteractionParameter !== undefined)
+    throw new Error('球形孔只支持按物性计算相互作用参数。');
+  const { evaluate, ...interaction } = potential(
+    poreGeometry,
+    solids[currentAdsorbent],
+    fluid,
+    temperature,
+    options.enteredInteractionParameter,
   );
+  const solve =
+    poreGeometry === 0
+      ? slitInverse(evaluate, solids[currentAdsorbent][0], fluid[0])
+      : inverse(evaluate, poreGeometry === 2 ? 5 - solids[currentAdsorbent][0] : fluid[0]);
   const correction = applyChengYangCorrection
     ? calibration(points, HKRangeStart, HKRangeEnd)
     : undefined;
   if (correction && rows.some((p) => p.uptake >= correction.qm))
     throw new Error('60053：校正单层容量必须大于区间内最大吸附量。');
   const warnings: string[] = [];
+  if (correction?.pressureUnit === 'P/P0')
+    warnings.push('缺少完整绝对压力，校正单层容量按相对压力拟合。');
+  const reversals: number[] = [];
   const distribution = [];
   let previous = 0,
     volume = 0,
     excluded = 0;
-  for (const { pp0, uptake } of rows) {
+  const smoothed = options.bSmoothDifferentials ? smoothPressures(rows) : undefined;
+  let smoothPrevious = 0,
+    previousQ = 0;
+  for (const [i, { pp0, uptake, pressureMmHg }] of rows.entries()) {
     const theta = correction ? uptake / correction.qm : 0;
-    const widthAngstrom = solve(Math.log(pp0) + (theta ? 1 + Math.log1p(-theta) / theta : 0));
+    const shift = theta ? 1 + Math.log1p(-theta) / theta : 0;
+    const widthAngstrom = solve(Math.log(pp0) + shift);
     if (widthAngstrom === null) {
       excluded++;
       continue;
     }
-    if (widthAngstrom <= previous)
-      throw new Error(
-        correction ? '60054：校正孔宽出现回折，请核对区间。' : 'HK 孔宽重复，请检查压力点。',
-      );
-    const cumulativeCm3G = uptake * density;
-    const differential = (cumulativeCm3G - volume) / (widthAngstrom - previous);
+    if (widthAngstrom <= previous && previous > 0 && !correction)
+      throw new Error('HK 孔宽重复，请检查压力点。');
+    const cumulativeCm3G = widthAngstrom ? uptake * density : 0;
+    const smoothWidth = smoothed ? solve(Math.log(smoothed[i]) + shift) : widthAngstrom;
+    if (smoothWidth === null || (!correction && smoothWidth < smoothPrevious))
+      throw new Error('HK 平滑后孔宽无效。');
+    if (correction && (widthAngstrom < previous || smoothWidth < smoothPrevious))
+      reversals.push(pp0);
+    const differential = smoothed
+      ? smoothWidth === smoothPrevious
+        ? 0
+        : ((uptake - previousQ) * density) / (smoothWidth - smoothPrevious)
+      : widthAngstrom && widthAngstrom !== previous
+        ? (cumulativeCm3G - volume) / (widthAngstrom - previous)
+        : 0;
+    smoothPrevious = smoothWidth;
+    previousQ = uptake;
     if (!Number.isFinite(differential)) throw new Error('HK 微分孔容超出有效范围。');
-    distribution.push({ pp0, uptake, widthAngstrom, cumulativeCm3G, differential });
+    distribution.push({ pp0, pressureMmHg, uptake, widthAngstrom, cumulativeCm3G, differential });
     previous = widthAngstrom;
     volume = cumulativeCm3G;
   }
-  if (distribution.length < 2) throw new Error('HK 区间内可反解孔宽的点不足两个。');
+  const valid = distribution.filter((p) => p.widthAngstrom > 0);
+  if (valid.length < 2) throw new Error('HK 区间内可反解孔宽的点不足两个。');
+  if (reversals.length)
+    warnings.push(
+      `60054：校正孔宽出现回折，涉及 ${reversals.length} 个点。保留累计孔容，平滑微分表略去负值行。`,
+    );
+  if (smoothed && distribution.length >= 3)
+    distribution[0].differential = Math.max(
+      0,
+      2 * distribution[1].differential - distribution[2].differential,
+    );
+  if (valid.length < distribution.length)
+    warnings.push('低压端无有效孔宽的行按仪器表格记零，不参与中值孔径插值。');
   if (excluded) warnings.push(`${excluded} 个低压点低于势能曲线可解范围。`);
-  const index = distribution.findIndex((p) => p.cumulativeCm3G >= volume / 2);
-  const hi = distribution[index],
-    lo = distribution[index - 1];
+  const index = valid.findIndex((p) => p.cumulativeCm3G >= volume / 2);
+  const hi = valid[index],
+    lo = valid[index - 1];
   // Interpolate on the log-volume/log-width curve at half the terminal volume.
   const instrumentMedianAngstrom = lo
     ? lo.widthAngstrom *
@@ -183,14 +288,21 @@ export function fitHk(
   if (ambiguous) warnings.push('半孔容位置不唯一，无法确定中值孔径。');
   else if (medianStatus === 'upper-bound')
     warnings.push('首点累计孔容超过半孔容，仅能给出中值孔径上限。');
-  if (distribution.some((p) => p.differential < 0))
+  if (distribution.some((p, i, all) => i > 0 && p.cumulativeCm3G < all[i - 1].cumulativeCm3G))
     warnings.push('累计孔容存在下降段，请核对吸附支。');
   return {
     model: 'HK' as const,
     poreGeometry,
     currentAdsorbent,
+    ...interaction,
+    interactionSource: options.enteredInteractionParameter === undefined ? 'computed' : 'entered',
+    bSmoothDifferentials: !!smoothed,
     pressureRange: isothermRange,
     correction,
+    reversals,
+    omittedDifferentialPP0: smoothed
+      ? distribution.filter((p) => p.differential < 0).map((p) => p.pp0)
+      : [],
     fitPointCount: distribution.length,
     medianStatus,
     instrumentMedianAngstrom,

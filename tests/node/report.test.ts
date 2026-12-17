@@ -204,6 +204,52 @@ test('model-facing report schema uses homogeneous array items for all pressure r
   assert.equal(ranges.size, 2);
 });
 
+test('Langmuir requires explicit relative units instead of inferring them from a sub-mmHg upper limit', () => {
+  const request = (langmuir: object) => ({
+    action: 'analyze',
+    source: { type: 'pdf', path: 'fixture.pdf' },
+    calculations: { langmuir },
+  });
+  const relative = { minPP0: 0, maxPP0: 0.615431 };
+  assert.equal(reportInput.safeParse(request(relative)).success, false);
+  assert.ok(reportInput.safeParse(request({ ...relative, pressureUnit: 'P/P0' })).success);
+  assert.ok(
+    reportInput.safeParse(request({ minPressureMmHg: 0, maxPressureMmHg: 0.615431 })).success,
+  );
+});
+
+const lowPressurePdf = process.env.SICOPE_LOW_PRESSURE_PDF;
+test(
+  'SiCOPE Langmuir pressure windows retain the first point and differ by one point',
+  { skip: !lowPressurePdf },
+  async () => {
+    const { sample, branches } = await readReport(lowPressurePdf!);
+    for (const [maxPressureMmHg, count, last, area, error, qm, b] of [
+      [0.615431, 15, 0.423098, 987.9376, 25.3006, 226.9776, 56.923917],
+      [0.815431, 16, 0.688905, 1053.8238, 22.492, 242.1149, 44.256298],
+    ]) {
+      const [fit] = await calculateIsotherm(
+        { ...sample, branches, uptakeUnit: 'cm3(STP)/g' },
+        { langmuir: { minPressureMmHg: 0, maxPressureMmHg } },
+        undefined,
+        projectRoot,
+      );
+      assert.ok(fit.model === 'Langmuir' && fit.error === undefined);
+      assert.equal(fit.fitPointCount, count);
+      assert.deepEqual(fit.selection.actualPressureMmHg, [0.000193, last]);
+      assert.deepEqual(
+        fit.selection.selectedPoints,
+        Array.from({ length: count }, (_, i) => i + 1),
+      );
+      // The supplied PDF prints mmHg to six places and uptake to four.
+      assert.ok(Math.abs(fit.areaM2G - area) < 0.003);
+      assert.ok(Math.abs(fit.areaErrorM2G - error) < 0.002);
+      assert.ok(Math.abs(fit.qm - qm) < 0.001);
+      assert.ok(Math.abs(fit.bPerMmHg - b) < 0.003);
+    }
+  },
+);
+
 test('report contract rejects incompatible requests before file IO', () => {
   const source = { type: 'pdf', path: 'fixture.pdf' };
   for (const invalid of [
@@ -1067,7 +1113,7 @@ test('supplement PDF includes reported, blocked and pending requests beside a co
       const pdf = await task.promise;
       const content = await (await pdf.getPage(1)).getTextContent();
       const text = content.items.map((item: { str?: string }) => item.str ?? '').join(' ');
-      assert.match(text, /BET: calculated/);
+      assert.match(text, /BET: completed/);
       assert.match(text, /BJH adsorption: reported/);
       assert.match(text, /BJH desorption: blocked \| Missing desorption measurements/);
       assert.match(text, /NLDFT: model required \| Choose a model kernel/);

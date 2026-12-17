@@ -26,10 +26,12 @@ PDF 默认省略 NLDFT 等温线逐点拟合表。用户明确要求提供拟合
 
 **微孔分析**：`hk`、`dr`、`da` 直接使用等温线吸附支，可分别或组合试算。HK 按材料选择 `currentAdsorbent` 和 `poreGeometry`，用 `isothermRange: [下限, 上限]` 指定相对压力。启用 `applyChengYangCorrection` 时，`HKRangeStart`、`HKRangeEnd` 是校正所用 Langmuir 相对压力区间。DR/DA 用 `minPP0`、`maxPP0`、`beta`；DA 指定 `exponent` 时固定指数，省略时自动寻优。说明实际采用的指数及回退情况。区分 HK 截止压力下的累计孔容与 DR/DA 外推的极限微孔体积。
 
+HK 孔形与吸附剂物性分别核对。“原始 H-K”描述狭缝孔算法，吸附剂由样品色散常数、原子直径等识别。复现时参考 `originalSettings.hkSettings` 和 `hkDefaults`，核对原表及续页。`bSmoothDifferentials` 控制平滑微分。仪器勾选“计算”时省略 `enteredInteractionParameter`，显示的舍入值不代表手动输入；勾选“输入”或用户明确指定手动值时按原数值传入（erg·cm⁴）。详细点取本次结果的 `pointDetails` 或完整结果，标明参数来源及校正回折影响的点。
+
 **交付**：审核默认只在对话中引用原选点、页码和判据；用户另要替代拟合或报告时才扩大范围。整份报告转 Excel 后，核对 `printedTables` 中的表名、页码、行数和实际工作表，对照原页说明未识别项。重分析的候选对比在对话中解释；仅用各样品自己的 `trialRef` 导出选定结果，默认 PDF 和 XLSX，明确指定格式则从其要求。只交付 `artifacts` 中的终稿，不另建比较附件，逐项说明 `exportErrors`。单位转换作用于数值和阈值（1 Å = 0.1 nm）。
 
 **按指定条件复算**：使用 `report` 对原报告中的等温线点复算。按指标核对实测分支、单位、原选点、方程和参数；未印出的开关或条件不能当成已知。说明印刷精度和缺项，区分本次计算值与引用的原值。不能直接从 SAM 生成报告，也不要另写脚本重建报告引擎。
 
-Langmuir 的 `minPressureMmHg`、`maxPressureMmHg` 设置拟合范围。已知独立的等温线绝对压力范围时，传 `isothermRangeMmHg: [下限, 上限]` 取交集。`excludeAdsorptionPoints` 按吸附支筛选前原序从 1 编号。依据用户设置或原表记录确定排除点；仅凭目标面积无法确定原始选点条件。沿用原报告选点时单独使用 `useReportPoints`。
+Langmuir 拟合范围与 SiCOPE 界面一致，默认按绝对压力 mmHg 理解，即使数值小于 1。用 `minPressureMmHg`、`maxPressureMmHg` 保留用户给出的上下限（含零）；追问修改区间时沿用已确认的单位。明确按相对压力筛选时用 `pressureUnit: "P/P0"` 和 `minPP0`、`maxPP0`。已知独立的等温线绝对压力范围时，传 `isothermRangeMmHg: [下限, 上限]` 取交集。`excludeAdsorptionPoints` 按吸附支筛选前原序从 1 编号。依据用户设置或原表记录确定排除点；仅凭目标面积无法确定原始选点条件。沿用原报告选点时单独使用 `useReportPoints`。
 
 复现 PDF 已有项目时先看 `originalSettings` 和对应原页。BET、Langmuir、t-Plot 可分别用 `useReportPoints: true` 匹配原选点，不能用默认区间替代无法核实的选点。BJH 留意边界分箱是否跨过标称孔宽范围。DFT 核、分支和正则化参数应与原报告对应，固定 `lambda` 使用印出的物理值；重新扫描是另一种计算条件。

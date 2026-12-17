@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { reportPath } from './report-name';
 import { langmuirSelection } from './langmuir';
 import { microporeTable } from './micropores';
 import { bjhTable, presentedBands } from './pore-tables';
@@ -62,11 +62,10 @@ export async function exportSupplementPdf(
   const t = (zh: string, en: string) => (language === 'zh-CN' ? zh : en);
   const diagnostic = (message: string) => reportDiagnostic(message, language);
   const label = (value: string) => reportLabel(value, language);
-  const heading = report.uptakeUnit
-    ? t('等温线分析报告', 'Isotherm Analysis Report')
-    : !plan?.length && !results.length
-      ? t('吸附原报告整理版', 'Adsorption Source Report Extract')
-      : t('吸附补充分析报告', 'Adsorption Supplementary Analysis Report');
+  const heading =
+    report.uptakeUnit || plan?.length || results.length
+      ? t('等温线分析报告', 'Isotherm Analysis Report')
+      : t('吸附原报告整理版', 'Adsorption Source Report Extract');
   const PDFDocument: typeof import('pdfkit') = createRequire(import.meta.url)('pdfkit');
   const doc = new PDFDocument({
     size: 'A4',
@@ -404,7 +403,9 @@ export async function exportSupplementPdf(
             'P/P0',
             t('孔宽', 'Pore width'),
             t('累计孔容', 'Cumulative volume'),
-            t('微分孔容', 'Differential volume'),
+            report.hkPoints.every((p) => p.smoothed)
+              ? t('平滑微分孔容', 'Smoothed differential volume')
+              : t('微分孔容', 'Differential volume'),
             t('来源页', 'Page'),
           ],
           report.hkPoints.map((p) => [
@@ -523,7 +524,7 @@ export async function exportSupplementPdf(
       if (src.kind !== 'dft-fit' || pdfFitDetails) table(src.headers, src.rows);
     }
     if (plan?.length) {
-      title(t('补算项目与处理状态', 'Requested items and outcomes'));
+      title(t('分析项目与状态', 'Analysis items and status'));
       for (const entry of plan) {
         const target = label(entry.target);
         if (entry.status !== 'calculate') {
@@ -556,11 +557,11 @@ export async function exportSupplementPdf(
             line(
               `${prefix}: ${t('无效 | 没有有效的 BET 比表面积。', 'invalid | No valid BET area.')}`,
             );
-          else line(`${prefix}: ${t('补算完成', 'calculated')}`);
+          else line(`${prefix}: ${t('分析完成', 'completed')}`);
         }
       }
     }
-    if (results.length) title(t('补算结果概要', 'Supplementary results'));
+    if (results.length) title(t('分析结果概要', 'Summary of analysis results'));
     const summaryRows: Cells[] = [];
     for (const result of results) {
       const name =
@@ -619,11 +620,16 @@ export async function exportSupplementPdf(
       const branch =
         result.branch === 'adsorption' ? t('吸附支', 'Adsorption') : t('脱附支', 'Desorption');
       const modelName = result.model === 'BET' && result.betsiEnabled ? 'BETSI' : result.model;
-      title(`${modelName} ${t('分析报告', 'Analysis Report')} · ${branch}`);
+      title(
+        result.model === 'HK'
+          ? t('Horvath-Kawazoe 分析报告', 'Horvath-Kawazoe Analysis Report')
+          : `${modelName} ${t('分析报告', 'Analysis Report')} · ${branch}`,
+      );
       const params: Cells[] = [
         [t('吸附质物性', 'Adsorptive properties'), result.properties.id],
-        [t('计算点数', 'Fit points'), result.fitPointCount],
+        [t('分析点数', 'Analysis points'), result.fitPointCount],
       ];
+      if (result.model === 'HK') params.push([t('等温线分支', 'Isotherm branch'), branch]);
       if (result.model === 'HK' || result.model === 'DR' || result.model === 'DA') {
         const data = microporeTable(result, t);
         fields([...params, ...data.fields]);
@@ -638,7 +644,9 @@ export async function exportSupplementPdf(
               {
                 name: 'dV/dw',
                 right: true,
-                points: result.distribution.map((p) => [p.widthAngstrom, p.differential]),
+                points: result.distribution
+                  .filter((p) => p.differential >= 0)
+                  .map((p) => [p.widthAngstrom, p.differential]),
               },
             ],
             t('孔宽 (Å)', 'Width (Å)'),
@@ -658,7 +666,15 @@ export async function exportSupplementPdf(
             data.header[2],
             data.header[3],
           );
-        table(data.header, data.rows);
+        if (result.model === 'HK')
+          table(
+            data.header,
+            data.rows.map((row) =>
+              row.map((v, i) => (typeof v === 'number' ? v.toFixed([5, 9, 4, 3, 4, 4][i]) : v)),
+            ),
+            [0.16, 0.19, 0.17, 0.13, 0.17, 0.18],
+          );
+        else table(data.header, data.rows);
         continue;
       }
       if (result.model === 'Langmuir' || result.model === 't-Plot') {
@@ -1007,7 +1023,7 @@ export async function exportSupplementPdf(
       }
     }
     doc.addPage();
-    title(t('计算记录', 'Calculation Trace'));
+    title(t('分析方法与参数', 'Analysis methods and parameters'));
     if (report.sheetLocator) line(`Excel: ${report.sheetLocator}`);
     line(
       `${report.sourceFormat ?? (report.sheetLocator ? 'Excel' : report.uptakeUnit ? 'SAM' : t('原报告 PDF', 'Source PDF'))} SHA-256: ${report.sha256}`,
@@ -1056,7 +1072,7 @@ export async function exportSupplementPdf(
   signal?.throwIfAborted();
   const output = join(dataDir, 'workspace', 'report');
   await mkdir(output, { recursive: true });
-  const path = join(output, `adsorption-report-${randomUUID()}.pdf`);
+  const path = await reportPath(output, report.sample.name, results, 'pdf');
   await writeFile(path, bytes, { flag: 'wx' });
   return path;
 }

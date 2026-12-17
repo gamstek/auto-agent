@@ -30,6 +30,9 @@ export function summarizeSamResults(
       const { distribution, properties, instrumentMedianAngstrom: _raw, ...summary } = r;
       return {
         ...summary,
+        ...(distribution.length <= 50 && {
+          pointDetails: distribution.filter((p) => !r.bSmoothDifferentials || p.differential >= 0),
+        }),
         densityConversionFactor: properties.densityConversionFactor,
         maxPP0: distribution.at(-1)!.pp0,
       };

@@ -84,7 +84,10 @@ export function fitLangmuir(
   const excluded = new Set(excludeAdsorptionPoints);
   if (options.useReportPoints && (relative || absolute || isothermRangeMmHg || excluded.size))
     throw new Error('原选点与指定压力区间或排除点不能同时使用。');
-  if (relative && (absolute || isothermRangeMmHg))
+  if (
+    (relative && (absolute || isothermRangeMmHg)) ||
+    (options.pressureUnit !== undefined && relative !== (options.pressureUnit === 'P/P0'))
+  )
     throw new Error('Langmuir 只能指定一种压力区间。');
   if (
     excluded.size !== excludeAdsorptionPoints.length ||

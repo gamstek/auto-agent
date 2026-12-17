@@ -1,4 +1,7 @@
 import { exportExcel } from './export/excel';
+import { basename } from 'node:path';
+import { matchHkAdsorbent } from './solvers/hk';
+import type { CalculationOptions } from './contracts';
 import { reportLabel } from './display';
 import { resolveCitations } from './citations';
 import { calculateIsotherm } from './index';
@@ -53,7 +56,6 @@ function deliveryReceipt(
   pdf: string | undefined,
   pdfError: string | undefined,
   book: Awaited<ReturnType<typeof exportExcel>> | undefined,
-  pdfLabel: string,
 ) {
   return {
     ...details,
@@ -66,9 +68,9 @@ function deliveryReceipt(
     },
     artifacts: [
       ...(book?.reportExcel
-        ? [{ path: book.reportExcel, kind: 'file', label: '吸附报告.xlsx' }]
+        ? [{ path: book.reportExcel, kind: 'file', label: basename(book.reportExcel) }]
         : []),
-      ...(pdf ? [{ path: pdf, kind: 'file', label: pdfLabel }] : []),
+      ...(pdf ? [{ path: pdf, kind: 'file', label: basename(pdf) }] : []),
       ...details.artifacts,
     ],
   };
@@ -291,7 +293,7 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
         )
       : undefined;
     return JSON.stringify({
-      ...deliveryReceipt(details, pdf, exportError, workbook, '等温线分析报告.pdf'),
+      ...deliveryReceipt(details, pdf, exportError, workbook),
       sample: source.sample,
       sourceSha256: source.sha256,
       sourceKind: kind,
@@ -354,7 +356,33 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
       branches.adsorption.filter((p) => p.reportUse?.[method] !== undefined).length,
     ]),
   );
+  const dispersion = new Set(
+    report.hkSettings.flatMap(({ text }) => {
+      const m = /样品(?:色散|分散)常数\s*[：:]\s*([\d.eE+-]+)/.exec(text);
+      return m ? [Number(m[1])] : [];
+    }),
+  );
+  const diameters = new Set(
+    hkMetrics.filter((m) => m.label === '样品原子直径' && m.unit === 'Å').map((m) => m.value),
+  );
+  const matched =
+    dispersion.size === 1 && diameters.size === 1 && sample.gas && sample.temperatureK
+      ? matchHkAdsorbent(sample.gas, sample.temperatureK, [...dispersion][0], [...diameters][0])
+      : undefined;
+  const smoothed =
+    hkPoints.length && hkPoints.every((p) => p.smoothed === hkPoints[0].smoothed)
+      ? hkPoints[0].smoothed
+      : undefined;
+  const hkDefaults = {
+    ...(matched !== undefined && { currentAdsorbent: matched }),
+    ...(smoothed !== undefined && { bSmoothDifferentials: smoothed }),
+  };
+  function withPrintedHk(options: CalculationOptions) {
+    return options.hk ? { ...options, hk: { ...hkDefaults, ...options.hk } } : options;
+  }
   const originalSettings = {
+    hkDefaults,
+    hkSettings: report.hkSettings,
     selectionCounts,
     formulas: report.printed.formulas,
     dftSettings: report.printed.dftSettings,
@@ -400,7 +428,12 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
     isotherm: { ...sample, branches, uptakeUnit: fitUptakeUnit },
   };
   if (input.action === 'compare')
-    return compareTrials(getRuntimeConfig().dataDir, input.trials, pdfSource, abortSignal);
+    return compareTrials(
+      getRuntimeConfig().dataDir,
+      input.trials.map((trial) => ({ ...trial, calculations: withPrintedHk(trial.calculations) })),
+      pdfSource,
+      abortSignal,
+    );
   if (input.action === 'plot') {
     if (
       unverifiedUnitPages.length ||
@@ -417,7 +450,7 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
     input.action === 'supplement'
       ? await planSupplement(report, input.targets, input.calculations ?? {}, abortSignal)
       : undefined;
-  const options = plan?.options ?? input.calculations ?? {};
+  const options = withPrintedHk(plan?.options ?? input.calculations ?? {});
   const results =
     input.action === 'export' && input.trialRef
       ? await loadTrial(getRuntimeConfig().dataDir, input.trialRef, pdfSource, abortSignal)
@@ -535,17 +568,7 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
       )
     : undefined;
   return JSON.stringify({
-    ...deliveryReceipt(
-      details,
-      supplementPdf,
-      exportError,
-      workbook,
-      recalculated
-        ? '复算报告.pdf'
-        : !input.calculations && input.action === 'export'
-          ? '原报告整理版.pdf'
-          : '补充报告.pdf',
-    ),
+    ...deliveryReceipt(details, supplementPdf, exportError, workbook),
     sample,
     reportSha256: sha256,
     originalSettings,

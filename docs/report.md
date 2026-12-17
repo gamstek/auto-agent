@@ -14,7 +14,7 @@ Excel 的概要、等温线表和线性/对数图参照实验报告组织，图�
 
 `analyze` 和 `export` 支持独立复算。BET、Langmuir 和 t-Plot 分别可传 `useReportPoints: true`，从 PDF 原表（t-Plot 只取标记行）匹配实测吸附支；匹配失败不套默认值。范围按六位小数闭区间比较，回归使用原点。两点能确定直线，但不足以证明区间线性。
 
-- Langmuir 以绝对压力 Pc（mmHg）拟合 Pc/Q 对 Pc。默认 `minPressureMmHg: 0.001`、`maxPressureMmHg: 760`。若指定 `minPP0` 或 `maxPP0`，改用相对压力筛选。无绝对压力时须提供经确认的 `saturationMmHg`。
+- Langmuir 以绝对压力 Pc（mmHg）拟合 Pc/Q 对 Pc。默认 `minPressureMmHg: 0.001`、`maxPressureMmHg: 760`。下限为零时显式传 `0`。`report` 工具按相对压力筛选时需同时指定 `pressureUnit: "P/P0"` 和 `minPP0` 或 `maxPP0`。无绝对压力时须提供经确认的 `saturationMmHg`。
   绝对压力模式可传 `isothermRangeMmHg: [下限, 上限]`，与拟合区间取交集。`excludeAdsorptionPoints` 为按原吸附支顺序从 1 开始的排除点号，筛选后不重新编号。两者均不能与 `useReportPoints` 混用。`selection` 记录设置、交集、实际压力范围、选点及未选原因。
 - t-Plot 指定 `thickness`：`type-1`、`harkins-jura`、`halsey`、`broekhoff-de-boer` 或 `carbon-black-stsa`。软件回退范围为 P/P0 0.01–0.999、厚度 0–100 Å。按实报设置 `minThicknessA`、`maxThicknessA` 和压力区间或使用原表标记。多点按软件迭代加权。`areaCorrection` 为面积校正因子，`totalArea` 可用同次 `bet`（默认）、`langmuir` 或已确认的总面积（m²/g）。
 

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { reportPath } from './report-name';
 import { langmuirSelection } from './langmuir';
 import { microporeTable } from './micropores';
 import { bjhTable, presentedBands } from './pore-tables';
@@ -61,7 +61,7 @@ export async function exportExcel(
       !source.supplementNotes?.length
     )
       return {
-        excelExportError: '没有可导出的数据：未提取到等温线点、概要指标、计算结果或补算说明。',
+        excelExportError: '没有可导出的数据：未提取到等温线点、概要指标、分析结果或分析说明。',
       };
     const { Workbook }: typeof import('exceljs') = createRequire(import.meta.url)('exceljs');
     const book = new Workbook();
@@ -99,7 +99,7 @@ export async function exportExcel(
       }
     }
     if (results.length) {
-      summary.addRow(['本次复算', '数值', '单位', '方法 / 分支']);
+      summary.addRow(['分析结果概要', '数值', '单位', '方法 / 分支']);
       for (const r of results) {
         if (r.error !== undefined) {
           summary.addRow([r.model, r.error]);
@@ -216,7 +216,7 @@ export async function exportExcel(
       ['点表单位', source.unit],
       ['拟合吸附量与 RMSE 单位', fitUptakeUnit],
       ...(source.notes ?? []).map((note) => ['说明', note]),
-      ...(source.supplementNotes ?? []).map((note) => ['补算说明', note]),
+      ...(source.supplementNotes ?? []).map((note) => ['分析项目与状态', note]),
     ]);
     if (source.points.length) {
       const data = book.addWorksheet(displaySheet);
@@ -347,7 +347,7 @@ export async function exportExcel(
             '孔宽单位',
             '累计孔容',
             '累计孔容单位',
-            '微分孔容',
+            source.hkPoints.every((p) => p.smoothed) ? '平滑微分孔容' : '微分孔容',
             '微分孔容单位',
             '来源页',
           ],
@@ -442,10 +442,12 @@ export async function exportExcel(
             r.model,
             null,
             reportLabel(r.branch),
-            r.warnings.length ? '见模型说明' : '已计算',
+            r.warnings.length ? '见模型说明' : '分析完成',
             r.fitPointCount,
           ]);
-          const sheet = book.addWorksheet(`${r.model} 复算`);
+          const sheet = book.addWorksheet(
+            r.model === 'HK' ? 'Horvath-Kawazoe 分析报告' : `${r.model} 分析报告`,
+          );
           const data = microporeTable(r, (zh) => zh);
           sheet.addRows([
             ...data.fields,
@@ -461,7 +463,7 @@ export async function exportExcel(
             r.model,
             null,
             reportLabel(r.branch),
-            r.warnings.length ? '见模型说明' : '已计算',
+            r.warnings.length ? '见模型说明' : '分析完成',
             r.fitPointCount,
             null,
             null,
@@ -470,7 +472,7 @@ export async function exportExcel(
             r.model === 'Langmuir' ? r.areaErrorM2G : null,
             r.correlation,
           ]);
-          const s = book.addWorksheet(`${r.model} 复算`);
+          const s = book.addWorksheet(`${r.model} 分析报告`);
           s.addRows([
             ['拟合项目', '数值'],
             ['斜率', r.slope],
@@ -481,7 +483,7 @@ export async function exportExcel(
             ['R²', r.rSquared],
             ...(r.model === 'Langmuir'
               ? [
-                  ['计算点数', r.fitPointCount],
+                  ['分析点数', r.fitPointCount],
                   ...langmuirSelection(r),
                   ['Qm (cm³ STP/g)', r.qm],
                   ['b (1/mmHg)', r.bPerMmHg],
@@ -556,7 +558,7 @@ export async function exportExcel(
             r.model,
             null,
             reportLabel(r.branch),
-            r.model === 'BET' ? reportLabel(r.status) : '已计算',
+            r.model === 'BET' ? reportLabel(r.status) : '分析完成',
             r.fitPointCount,
             null,
             null,
@@ -616,7 +618,7 @@ export async function exportExcel(
     signal?.throwIfAborted();
     const dir = join(dataDir, 'workspace', 'report');
     await mkdir(dir, { recursive: true });
-    const path = join(dir, `adsorption-report-${randomUUID()}.xlsx`);
+    const path = await reportPath(dir, source.sample, results, 'xlsx');
     await writeFile(path, Buffer.from(bytes), { flag: 'wx' });
     return { reportExcel: path };
   } catch (error) {

@@ -1,5 +1,20 @@
 const englishDiagnostics = new Map<string, string>([
   [
+    '缺少完整绝对压力，校正单层容量按相对压力拟合。',
+    'Absolute pressures incomplete. The correction uses a relative-pressure regression.',
+  ],
+  [
+    '低压端无有效孔宽的行按仪器表格记零，不参与中值孔径插值。',
+    'Zero-width low-pressure rows are placeholders and are excluded from median interpolation.',
+  ],
+  ['HK 平滑要求吸附量严格递增。', 'HK smoothing requires strictly increasing uptake.'],
+  ['HK 平滑后相对压力超出有效范围。', 'Invalid relative pressure after HK smoothing.'],
+  [
+    '球形孔只支持按物性计算相互作用参数。',
+    'Spherical pores require interactions calculated from physical properties.',
+  ],
+  ['HK 平滑后孔宽无效。', 'Invalid pore widths after HK smoothing.'],
+  [
     '半孔容位置不唯一，无法确定中值孔径。',
     'Multiple half-volume crossings; median width indeterminate.',
   ],
@@ -192,7 +207,8 @@ export function reportDiagnostic(message: string, language: 'zh-CN' | 'en'): str
     '60051': 'Cheng-Yang requires four distinct pressures.',
     '60052': 'Cheng-Yang requires positive Qm and Langmuir R above 0.98.',
     '60053': 'Qm must exceed the maximum uptake.',
-    '60054': 'Cheng-Yang correction produces non-increasing widths.',
+    '60054':
+      'Corrected widths reverse. Cumulative volumes are retained; negative smoothed derivatives are omitted from the table.',
   };
   const code = message.split('：')[0];
   if (Object.hasOwn(codes, code)) return `${code}: ${codes[code]}`;

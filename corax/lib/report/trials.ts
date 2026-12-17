@@ -7,7 +7,7 @@ import { summarizeSamResults, type ResultSource } from './export/results';
 import type { CalculationOptions } from './contracts';
 
 const hash = (x: string) => createHash('sha256').update(x).digest('hex');
-const calculationVersion = 'adsorption-4';
+const calculationVersion = 'adsorption-6';
 type Results = Awaited<ReturnType<typeof calculateIsotherm>>;
 const identity = (s: ResultSource) =>
   hash(JSON.stringify([s.kind, s.sha256, s.locator, s.isotherm]));

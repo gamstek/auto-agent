@@ -57,6 +57,7 @@ async function nativeDesktop(
       confirmCompleteTail: false,
       holdPreviewFor: '',
       holdList: false,
+      latestSecond: false,
       knowledgeStarts: [] as any[],
       knowledgePageRequests: [] as string[],
       knowledgeReads: [] as any[],
@@ -656,7 +657,7 @@ async function nativeDesktop(
                   {
                     id: secondId,
                     title: testState.sessionTitles[secondId] ?? '会话二',
-                    updatedAt: 1800000000000,
+                    updatedAt: testState.latestSecond ? 1800000000002 : 1800000000000,
                   },
                 ]
               : submitted
@@ -1156,7 +1157,7 @@ test('instrument monitor opens selected on wide screens without moving chat cont
   await expect(panel).toHaveCount(0);
   await expect(toggle).toBeFocused();
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-  await page.getByRole('button', { name: '开启新对话', exact: true }).click();
+  await page.getByRole('button', { name: '新对话', exact: true }).click();
   await toggle.click();
   await expect(panel).toBeVisible();
   await page.getByRole('textbox', { name: '输入消息' }).click();
@@ -1641,6 +1642,33 @@ test('session rename keyboard controls cancel without writes and retain edits af
   await page.keyboard.press('Escape');
   await expect(dialog).not.toBeVisible();
   await expect(row).toBeFocused();
+});
+
+test('session updates received during a stale list read reorder the sidebar by recent activity', async ({
+  page,
+}) => {
+  await nativeDesktop(page, true);
+  await page.goto('/');
+  const first = page
+    .getByRole('region', { name: '会话列表' })
+    .getByRole('button', { name: /^会话/ })
+    .first();
+  await expect(first).toContainText('会话一');
+  const refresh = () =>
+    page.evaluate(() =>
+      (window as any).__desktopFixture.emit('agent-event', {
+        sessionId: 'wrun_01M6JWQZ0A0QH6MERWTZ96Z7TB',
+        type: 'session.updated',
+        properties: {},
+      }),
+    );
+  await page.evaluate(() => ((window as any).__desktopTest.holdList = true));
+  await refresh();
+  await expect(page.locator('.sessions')).toHaveAttribute('aria-busy', 'true');
+  await page.evaluate(() => ((window as any).__desktopTest.latestSecond = true));
+  await refresh();
+  await page.evaluate(() => (window as any).__desktopFixture.releaseList());
+  await expect(first).toContainText('会话二');
 });
 
 test('session rename survives an older pending list refresh and the context menu stays inside the viewport', async ({

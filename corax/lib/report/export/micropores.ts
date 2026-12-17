@@ -29,6 +29,23 @@ export function microporeTable(r: Result, t: (zh: string, en: string) => string)
             : t('无法确定', 'Indeterminate')),
       ],
       [t('累计孔容 (cm³/g)', 'Volume (cm³/g)'), r.totalPoreVolumeCm3G],
+      [t('当前相对压力', 'Final relative pressure'), r.distribution.at(-1)!.pp0],
+      [
+        t('微分孔容', 'Differential volume'),
+        r.bSmoothDifferentials
+          ? t('平滑微分', 'Smoothed')
+          : t('相邻点差分', 'Adjacent differences'),
+      ],
+      ...(r.poreGeometry === 2
+        ? []
+        : [
+            [
+              t('相互作用参数 (erg·cm⁴)', 'Interaction (erg cm^4)'),
+              `${r.interactionParameter.toExponential(8)} (${r.interactionSource === 'entered' ? t('指定', 'entered') : t('物性计算', 'computed')})`,
+            ],
+          ]),
+      [t('吸附质分散常数', 'Adsorptive dispersion'), r.fluidDispersion.toExponential(3)],
+      [t('样品色散常数', 'Solid dispersion'), r.solidDispersion.toExponential(3)],
       ['Cheng-Yang', r.correction ? t('启用', 'On') : t('关闭', 'Off')],
     );
     if (r.correction)
@@ -40,19 +57,23 @@ export function microporeTable(r: Result, t: (zh: string, en: string) => string)
     return {
       fields,
       header: [
+        'P (mmHg)',
         'P/P0',
         'Q (cm³ STP/g)',
         t('孔宽 (Å)', 'Width (Å)'),
         t('累计孔容 (cm³/g)', 'Volume (cm³/g)'),
-        'dV/dw (cm³/g/Å)',
+        r.bSmoothDifferentials ? t('平滑微分 (cm³/g/Å)', 'Smoothed (cm³/g/Å)') : 'dV/dw (cm³/g/Å)',
       ],
-      rows: r.distribution.map((p) => [
-        p.pp0,
-        p.uptake,
-        p.widthAngstrom,
-        p.cumulativeCm3G,
-        p.differential,
-      ]),
+      rows: r.distribution
+        .filter((p) => !r.bSmoothDifferentials || p.differential >= 0)
+        .map((p) => [
+          p.pressureMmHg ?? '-',
+          p.pp0,
+          p.uptake,
+          p.widthAngstrom,
+          p.cumulativeCm3G,
+          p.differential,
+        ]),
     };
   }
   fields.push(
