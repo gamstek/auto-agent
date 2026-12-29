@@ -1250,7 +1250,7 @@ test('independent BET uses matching argon properties and diagnoses a two-point f
 });
 
 test('all bundled G12 models resolve by ID and pass integrity and response checks', async () => {
-  assert.equal(modelIds.length, 15);
+  assert.equal(modelIds.length, 58);
   for (const id of modelIds) {
     const kernel = await loadModel(id, projectRoot);
     assert.ok(kernelResponse(kernel, kernel.pressures[0]).every(Number.isFinite), id);

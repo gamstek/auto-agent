@@ -8,6 +8,8 @@
 
 PDF 默认省略 NLDFT 等温线逐点拟合表。用户明确要求提供拟合明细时，设置 `output.pdfFitDetails: true`。
 
+DFT 可用核以 `list_models` 为准，可按 `gas`、`temperatureK`、`geometry` 筛选，跳过 `available: false` 项。按 `inspect_model` 核对材料、气体、温度、孔形、支线与压力网格。58 核均做过 SiCOPE 单线 OPT 合成数据数值对照，不能据此判断材料适用性或离散模式精度。`areaConvention: G12-transition-only` 表示面积使用厂家几何切换规则，部分孔段与核文件标注不同，报告时说明口径。
+
 展示孔径分布时，DFT 沿用返回的孔宽区间和孔容占比，区分未覆盖与零孔容。BJH 明细按孔宽范围、平均孔宽（Å）、增量与累积孔体积（cm³/g）、增量与累积孔面积（m²/g）排列。核对 Langmuir 拟合时区分设置窗口与实际选点范围，分别标明相关系数 R 和决定系数 R²。
 
 `cite` 的 `decision` 写建议和参数，`basis` 说明样品条件与规则如何对应。`sources` 按读到的位置传 `file`、`line` 和 `section`，每条用 `explanation` 写一句通俗解读，讲清规则适用于哪类样品、为何影响当前选择。原文由工具提取，可用 `keyword` 定位。核对原句能否支持判断，正文使用 `citations.conclusions` 对应的编号，出报告时把同一组依据传给 `output.recommendations`。纯转表不附加新推荐。

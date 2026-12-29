@@ -43,7 +43,9 @@ Excel 的概要、等温线表和线性/对数图参照实验报告组织，图�
 - `bet: { "betsi": {} }` 启用 BETSI 智能选点。默认至少 5 点、R² ≥ 0.995、实测单层压力与理论值相差不超过 20%；可覆盖 `minPoints`、`minRSquared`、`maxPressureErrorPercent` 及搜索压力范围。实现沿用 BETSI 的窗口判据与排序，实测单层压力采用线性插值；算法标识为 `betsi-linear-v1`。未找到合格窗口时返回原因，不降级到普通拟合。
 - BJH `branch` 分吸附和脱附。`rangeMode: "query"` 按开发说明同时筛选压力和孔宽，默认 0.1–0.995、1.7–300 nm；`adjacent` 对应桌面版本的跨界分箱，按孔宽保留邻点，按平均孔宽输出；`all` 为全范围。未指定模式时，显式压力使用 query，否则使用本地参考报告验证过的 adjacent。累计默认从大到小，可传 `cumulative: "ascending"`。只对 P/P0 < 0.9998 的点建表，脱附共享最后一个合格吸附点。支持标准及 KJS 修正。
 - `list_ads` 列出内置 G12 吸附质物性。默认只在气体和标称温度可唯一匹配时选择；候选不唯一或未标温度时须指定已确认的 `adsId`。计算结果记录物性文件标识和哈希。
-- NLDFT 按 `modelId` 选择内置核，例如 `nldft: [{ "modelId": "model001" }]`。模型必须同时在 G12 的 `RepCalcModel.xml` 中注册并有内置 `.mod`，部署和加载时校验 SHA-256。根据模型头校验气体、温度和指定分支；材料和孔形由用户需求或已确认条件确定。
+- NLDFT 按 `modelId` 选择内置核，例如 `nldft: [{ "modelId": "model001" }]`。`list_models` 列出 58 个核，`inspect_model` 返回对应几何、压力和孔宽范围。独立 DFT 使用核及实测 STP 吸附量；其他计算或显式选择 ADS 时仍校验物性文件。
+- `corax/assets/nldft/` 包含 15 个基准核和 43 个扩展核，扩展核哈希见 `extensions.json`。`RepCalcModel.xml` 中另有三项暂未启用：`model016` 跃迁行多一列，`model019` 压力网格倒序，`model112` 的 XML 标注 MWNT 而核头标注 SWNT。`model201` 保留原始 118 列，包括逐行一致的两列 4.976 Å。混合孔核面积遵循 SiCOPE 的切换规则：从狭缝系数起步，仅识别狭缝转圆柱、狭缝或圆柱转球形。`modelQ005/Q008/Q103/Q104` 因而与核文件标注存在差异。
+- `list_models` 支持 `gas`、`temperatureK`（±1 K）和 `geometry`，异常资源返回 `available: false`。构建和实际求解仍校验原文件。默认物性匹配失败时，组合请求分别报告依赖物性的项目错误，独立核反演可继续。明确指定的 `adsId` 必须有效。
 - 不明确的 PDF 分支需要用户确认后指定 `adsorptionPointCount`。程序保留实测行序，不从图上补点。等温线吸附量统一为 cm³(STP)/g；明确标为 mmol/g 的数据按 22.414 换算，单位缺失或不受支持时报告页码并停止复算。
 - PDF 来源可在 `source` 中指定 `expectedSamName`、`expectedPort`、`adsorptionPointCount`。未请求计算时，PDF 导出整理已识别的原报告数据：保留仪器单位、耗时、原始 BET 表、t-Plot 选点及 BJH 分箱。原页号用于溯源，整理版不保证复刻所有原始图页。指定复算时不附带原报告旧表；补算用 `supplement`。`output.language` 指定 PDF 语言，默认中文；原始表头和方程保留来源表述。
 
@@ -51,13 +53,13 @@ Excel 的概要、等温线表和线性/对数图参照实验报告组织，图�
 
 `opt` 指按模型压力网格选点。复算时传入报告印出的正则化参数 `lambda`（物理值，不是事件里的对数）。未固定时在 log10 λ = −3 到 3 间隔 0.5 扫描，追加配置值 `scanLambda`（缺省 0.2）后去重。按 λ 降序求解，再按升序计算最小二乘与平滑 L 曲线的曲率峰。`scan` 记录两个候选和最终对数值。重新扫描不能证明与原参数相同。
 
-15 种内置核的单线反演默认 `pointSelection: "opt"`：在实测范围内按各核压力网格做修正 Akima 插值，以对数孔宽三次样条和非负约束拟合。`gridStart: "gas"`（默认）取气体孔宽下界（氮气 3、氩气 2.95、二氧化碳 3.23 Å），`"kernel"` 取开发说明中的核首列。两者会产生不同的矩阵，复现时要注明。`pointSelection: "measured"` 使用独立的离散实测点反演，其 λ 尺度不同。`converged` 为假时结果只供诊断。
+内置核的单线反演默认 `pointSelection: "opt"`：在实测范围内按各核压力网格做修正 Akima 插值，以对数孔宽三次样条和非负约束拟合。`gridStart: "gas"`（默认）取气体孔宽下界（氮气 3、氩气 2.95、二氧化碳 3.23、氧气和氢气 2 Å），`"kernel"` 取开发说明中的核首列。两者会产生不同的矩阵，复现时要注明。`pointSelection: "measured"` 使用独立的离散实测点反演，其 λ 尺度不同。`converged` 为假时结果只供诊断。
 
-输出包括累计孔容（cm³/g）、实验与重建吸附量（cm³(STP)/g）、残差、RMSE、λ、核文件哈希及方法标识。OPT 的实验量是插值到核网格的 Q，累计量保留样条结果，另算的分箱增量以非负且总量守恒为约束。`poreBands` 默认按 1、2、5、10、20、100 nm 分段，可传 `poreWidthEdgesNm`。
+输出包括累计孔容（cm³/g）、实验与重建吸附量（cm³(STP)/g）、残差、RMSE、λ、核文件哈希及方法标识。OPT 的实验量是插值到核网格的 Q，累计量保留样条结果，另算的分箱增量以非负且总量守恒为约束。`poreBands` 默认按 0.7、1、2、5、10、50 nm 分段，可传 `poreWidthEdgesNm`。
 
 ## 验证
 
-`node --import tsx --test tests/node/g12-consistency.test.ts tests/node/linear-models.test.ts` 无需安装厂家软件。参考值由本地 G12 `NLDFT.cpp`（SHA-256 前缀 `ff7ee82c2f94`）、`MathUtils.cpp`（`593e2a4bf554`）、交接说明中的 M1 插值和本机 Climber 的 SVD / NNLS DLL（`feea42f82dfc` / `70ce9591c235`）以及 `BaseCalc.cpp`（`28fcabac42c0`）独立计算。合成数据覆盖 15 核、两种网格起点和 5 种 BJH 膜厚曲线。混合核按几何切换列，Q101/Q102 分别按单一狭缝/圆柱验证。这里只核对运算，不说明样品适合该核。对照不需要把厂家源码或 DLL 放进项目。
+`node --import tsx --test tests/node/g12-consistency.test.ts tests/node/linear-models.test.ts` 无需安装厂家软件。独立参考使用本机 G12 `NLDFT.cpp`、`MathUtils.cpp`、`ReCalc.cpp` 的 M1 插值、Climber SVD / NNLS DLL 及 `BaseCalc.cpp`。58 核在同一合成等温线上分别以气体和核网格起点运行单线 OPT，自动 λ 和固定 λ=100 组合共 232 组。回归测试保留原 15 核的自动扫描基准、43 核的自动扫描数值及四组面积参考。该对照不覆盖独立离散模式，也不表明具体样品适合该核。
 
 `SICOPE_MODEL_REFERENCE_DIR` 指向含 Halsey、Harkins 和 Broekhoff 三份 SiCOPE 导出报告的目录，可对照氮气碳孔核 model001/002/003 的固定和自动 λ、分布和拟合数据。`SICOPE_REGRESSION_PDF` 指定含 10 个 BET 点和 34 个 Langmuir 点的参考报告，检查复算与导出。
 

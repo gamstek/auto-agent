@@ -626,7 +626,10 @@ export async function exportSupplementPdf(
           : `${modelName} ${t('分析报告', 'Analysis Report')} · ${branch}`,
       );
       const params: Cells[] = [
-        [t('吸附质物性', 'Adsorptive properties'), result.properties.id],
+        [
+          t('吸附质物性', 'Adsorptive properties'),
+          result.properties?.id ?? t('采用模型核', 'Kernel only'),
+        ],
         [t('分析点数', 'Analysis points'), result.fitPointCount],
       ];
       if (result.model === 'HK') params.push([t('等温线分支', 'Isotherm branch'), branch]);
@@ -849,6 +852,36 @@ export async function exportSupplementPdf(
             t('模型核 / 算法', 'Kernel / method'),
             `${result.kernel.modelId} / ${result.pointSelection === 'opt' ? t('样条非负最小二乘', 'Spline NNLS') : t('离散非负最小二乘', 'Discrete NNLS')}`,
           ],
+          [t('模型名称', 'Model'), result.kernel.label],
+          [
+            t('数值对照范围', 'Numerical check'),
+            result.pointSelection === 'opt'
+              ? t(
+                  'SiCOPE 单线 OPT 合成数据对照通过',
+                  'SiCOPE single-isotherm OPT synthetic check passed',
+                )
+              : t('实测点模式未做厂家对照', 'Measured mode: no manufacturer comparison'),
+          ],
+          ...(result.pointSelection === 'opt' &&
+          result.kernel.areaConvention === 'G12-transition-only'
+            ? [
+                [
+                  t('面积换算', 'Area convention'),
+                  t(
+                    '沿用 SiCOPE 切换规则，部分孔段系数与核文件标注不同。',
+                    'SiCOPE transition rules differ from kernel factors in some intervals.',
+                  ),
+                ],
+              ]
+            : []),
+          ...(result.kernel.repeatedWidthAngstrom
+            ? [
+                [
+                  t('保留重复孔宽 (Å)', 'Repeated width retained (Å)'),
+                  result.kernel.repeatedWidthAngstrom,
+                ],
+              ]
+            : []),
           [
             t('压力选点 / 正则化选择', 'Pressure grid / regularization'),
             `${result.pointSelection === 'opt' ? t('核压力网格自动选点', 'Automatic kernel pressure grid') : t('实测压力', 'Measured pressure')} / ${result.selection === 'opt-combined' ? t('最小二乘与 L 曲线组合', 'Least squares and L-curve') : label(result.selection)}`,
@@ -1031,7 +1064,8 @@ export async function exportSupplementPdf(
     line(`${t('分支判定依据', 'Branch source')}: ${label(report.branchSource)}`);
     for (const result of results) {
       if (result.error !== undefined) continue;
-      line(`ADS ${result.properties.id} · SHA-256: ${result.properties.sha256}`);
+      if (result.properties)
+        line(`ADS ${result.properties.id} · SHA-256: ${result.properties.sha256}`);
       if (result.model === 'NLDFT')
         line(
           `${t('模型核', 'Kernel')} ${result.kernel.modelId} · SHA-256: ${result.kernel.sha256}`,

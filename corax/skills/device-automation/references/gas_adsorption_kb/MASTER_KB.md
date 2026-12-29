@@ -8,7 +8,7 @@
 **候选模型体系（按物理适用性驱动的四层协同架构）：**
 * **第一层｜基础容量与比表面积层：** `单点指标（Gurvich 单点总孔容 / 4V/A 平均孔径 / 单点 BET）`、`多点 BET`（除 Type III / V 弱作用体系及 $273\text{ K}$ $\text{CO}_2$ 外均作为基础基准）。
 * **第二层｜微孔-外表面分离与单层参考层：** `t-Plot`（覆盖多层吸附区且清洁线性点 $\ge 4$ 时启用）、`Langmuir`（按物理适用性启用：仅限 Type I 强微孔体系行业参考，或 `HK` 开启 `Cheng-Yang` 校正时的内部前置 $Q_m$ 拟合，不对 Type II / IV 多层吸附体系强行推荐）。
-* **第三层｜高权重主力孔径分布层（核心决策主线）：** `DFT（NLDFT / QSDFT，限定本地 15 个实体 .mod 核白名单及强制绑定 geometry 枚举）`、`BJH（吸附支 / 脱附支，含 6 类厚度方程与 3 类修正模式）`、`HK（0: Slit / 1: SF Cylinder / 2: Sphere，含 5 类内置吸附剂预设）`。
+* **第三层｜高权重主力孔径分布层（核心决策主线）：** `DFT（以 list_models 返回的内置及本地扩展核和 geometry 为准）`、`BJH（吸附支 / 脱附支，含 6 类厚度方程与 3 类修正模式）`、`HK（0: Slit / 1: SF Cylinder / 2: Sphere，含 5 类内置吸附剂预设）`。
 * **第四层｜微孔势能扩展验证层：** `DR（Dubinin-Radushkevich）`、`DA（Dubinin-Astakhov）`（含显著微孔时按需补充微孔极限体积 $V_0$、特征吸附能 $E_0$ 及碳基当量微孔径验证）。
 
 **检索架构（双核心并行首查 + 按需下钻）：**
@@ -161,7 +161,7 @@ gas_adsorption_kb/
 1. **计算引擎单等温线可执行模型池：**
    * **基础容量与比表面积：** `Single-Point`（Gurvich 单点总孔容、`4V/A` 平均孔径、单点 BET）、`多点 BET`。
    * **微孔-外表面分离与单层参考：** `t-Plot`（多层吸附有效时推荐）、`Langmuir`（**仅限** Type I 微孔参考或 `HK` 开启 `Cheng-Yang` 校正时的前置 `HKLangmuir` 计算）。
-   * **核心孔径分布主力：** `DFT（15 核白名单 + 绑定 geometry）`、`BJH（吸附支 / 脱附支）`、`HK（0: Slit / 1: SF Cylinder / 2: Sphere）`。
+   * **核心孔径分布主力：** `DFT（已安装核 + 绑定 geometry）`、`BJH（吸附支 / 脱附支）`、`HK（0: Slit / 1: SF Cylinder / 2: Sphere）`。
    * **微孔势能扩展验证：** `DR`、`DA`。
 2. **多数据集专属模块与内核未实现模块硬边界：**
    * **多数据集模块（单条静态等温线输入时严禁启用）：** `等量吸附热（HOA / VTTE）` 必须同时具备同一样品、同种气体在 $\ge 2$ 个不同温度下的平衡等温线（基于 Clausius-Clapeyron 方程）；`滞后扫描（DHS）` 必须具备多级局部滞后扫描环数据；`吸附动力学（Kinetics）` 必须具备时间分辨给气压力衰减原始流数据。
@@ -173,16 +173,16 @@ gas_adsorption_kb/
 | **无孔或大孔粉体（`Type II`，$\text{N}_2$ / $\text{Ar}$）** | 多点 `BET` + 单点 BET（**禁用** Gurvich 总孔容） | `t-Plot`（**不推荐** `Langmuir`） | —（无介孔凝聚台阶时不强启 `BJH`） | — | 高压无限陡升无平台，单点总孔容无效；`t-Plot` 应呈过原点直线（$V_{\text{micro}} \approx 0$） |
 | **弱相互作用无孔/大孔（`Type III`，$C < 2$）** | —（**拦截** `BET` 与单点总孔容） | —（**拦截** `t-Plot` / `Langmuir`） | —（常规孔径模型全部失效） | — | 单层与多层完全混叠无拐点 B，严禁强行输出失真比表面积 |
 | **纯介孔碳材料（`Type IV(a)`，含滞后环，$\text{N}_2$ / $\text{Ar}$）** | 多点 `BET` + `Single-Point`（平台存在时含 Gurvich 总孔容） | `t-Plot`（选 `5: Carbon Black STSA`；不推荐 `Langmuir`） | `DFT`（`ADS` 吸附支核：`modelQ004/Q007/Q005` 或 `Ar` `modelQ102`）+ `BJH`（按 `ISO-002` 选支线） | — | 空化滞后环下 `BJH` 锁定吸附支；`DFT` 必传匹配 `geometry` 且 `EndPP0 <= 0.995` |
-| **纯介孔氧化物/氧化硅（`Type IV(a)`，$\text{N}_2$ / $77\text{ K}$）** | 多点 `BET` + `Single-Point`（平台存在时含 Gurvich 总孔容） | `t-Plot`（选 `3: Harkins-Jura` / `4: BdB` / `1: KJS`） | `BJH`（有序介孔硅可启 `Formula=1, Correction=1` KJS）+ `DFT`（`model004, geometry=1`） | — | `model004` 为本地唯一氧化物 DFT 核（上限 $387.34\text{ \AA}$），与 `BJH` 交叉互验 |
+| **纯介孔氧化物/氧化硅（`Type IV(a)`，$\text{N}_2$ / $77\text{ K}$）** | 多点 `BET` + `Single-Point`（平台存在时含 Gurvich 总孔容） | `t-Plot`（选 `3: Harkins-Jura` / `4: BdB` / `1: KJS`） | `BJH`（有序介孔硅可启 `Formula=1, Correction=1` KJS）+ `DFT`（`model004, geometry=1`） | — | 氧化物圆柱孔 `model004`；氧化硅圆柱与球形混合孔吸附支可对照 `modelQ008`，核对面积口径 |
 | **可逆窄介孔材料（`Type IV(b)`，$<4\text{ nm}$ 无滞后环，如窄孔 MCM-41）** | 多点 `BET`（**上限严控在凝聚台阶前**，如 `0.02~0.18`）+ `Single-Point` | `t-Plot`（高膜厚段须取凝聚完成后的平台或凝聚前窄窗，不足 4 点则弃用） | $\text{N}_2$ 氧化物首选 `DFT (model004, geometry=1)` + `BJH (Formula=1, Correction=1 KJS)`；碳选 `DFT` | — | 传统标准 BJH 对 $<4\text{ nm}$ 窄介孔低估高达 $20\%\sim 30\%$，必须以 `DFT` 或启用 `KJS` 修正的 `BJH` 为主 |
-| **纯介孔非碳材料（`Type IV(a)` / `IV(b)`，$\text{Ar}$ / $87\text{ K}$）** | 多点 `BET`（$\sigma_m = 0.142\text{ nm}^2$）+ `Single-Point` | `t-Plot`（选 `3: Harkins-Jura`） | `BJH`（`APF = 10.44 Å`, $f_{\text{dens}} = 0.00128$，排查 $p/p^\circ \approx 0.32\sim 0.40$ 空化） | — | 本地 15 核无 `Ar` 氧化物核，**严禁错调碳核 `modelQ101/Q102`** |
+| **纯介孔非碳材料（`Type IV(a)` / `IV(b)`，$\text{Ar}$ / $87\text{ K}$）** | 多点 `BET`（$\sigma_m = 0.142\text{ nm}^2$）+ `Single-Point` | `t-Plot`（选 `3: Harkins-Jura`） | `BJH`（`APF = 10.44 Å`, $f_{\text{dens}} = 0.00128$，排查 $p/p^\circ \approx 0.32\sim 0.40$ 空化） | 已安装时核对氧化物核 `model106/108` | **严禁错调碳核 `modelQ101/Q102`** |
 | **弱相互作用微/介孔体系（`Type V`，$C < 2$）** | `Single-Point`（仅在高压具明确水平饱和平台时评估 Gurvich 总孔容；**拦截 `BET`**） | —（**拦截** `t-Plot` / `Langmuir`） | —（拦截基于多层膜厚假设的常规 `BJH` 及不匹配势场的 `DFT/HK`） | — | 低压呈簇状吸附无单层铺满过程，所有依赖单层/统计膜厚方程的模型均物理失效 |
 | **均匀无孔表面阶梯吸附（`Type VI`）** | 多点 `BET`（或按第一阶梯高度直接标定单层容量） | —（阶梯状曲线不适用平滑经验膜厚 `t-Plot`） | —（无孔表面不启孔径模型） | — | 常见于石墨化炭黑低温 $\text{Ar}$ / $\text{Kr}$ 吸附，反映逐层相变铺展 |
 | **强微孔多孔碳 / 活性炭（`Type I(a)` / `I(b)`，$\text{N}_2$ / $\text{Ar}$）** | 多点 `BET`（低压 Rouquerol 选区，标注表观面积）+ `Single-Point`（水平平台有效时） | `t-Plot`（`5: STSA`，顺延至填充后线性段）+ 可选 `Langmuir`（**换算 `mmHg` 入参**） | `DFT`（$\text{N}_2$ 选 `modelQ002/Q004/003`；$\text{Ar}$ 选 `modelQ101`）+ `HK`（`poreGeometry=0`, `Adsorbent=2` Ross/Olivier） | `DA` / `DR`（校验 $n \in [1.0, 4.0]$） | 严禁套用 BET `0.05~0.30`；纯微孔高压水平无介孔台阶时不推荐 `BJH` |
-| **强微孔非碳材料：分子筛 / AlPO / MOF（`Type I`，$\text{N}_2$ / $\text{Ar}$）** | 多点 `BET`（极低压 Rouquerol 表观面积）+ `Single-Point`（水平平台有效时） | `t-Plot`（`3: Harkins-Jura`）+ 可选 `Langmuir`（**换算 `mmHg` 入参**） | `HK / SF`（硅铝沸石 `Adsorbent=1`，磷酸铝 `Adsorbent=0`；管状选 `1: Cylinder`，笼状选 `2: Sphere`） | `DA` / `DR`（仅参考微孔体积 $V_0$ 与 $E_0$，不采信碳基 Medek 孔径） | 本地 15 核无分子筛/MOF 核，**绝对禁止错用碳核或氧化物核运行 `DFT`** |
+| **强微孔非碳材料：分子筛 / AlPO / MOF（`Type I`，$\text{N}_2$ / $\text{Ar}$）** | 多点 `BET`（极低压 Rouquerol 表观面积）+ `Single-Point`（水平平台有效时） | `t-Plot`（`3: Harkins-Jura`）+ 可选 `Langmuir`（**换算 `mmHg` 入参**） | `HK / SF`（硅铝沸石 `Adsorbent=1`，磷酸铝 `Adsorbent=0`；管状选 `1: Cylinder`，笼状选 `2: Sphere`） | `DA` / `DR`（仅参考微孔体积 $V_0$ 与 $E_0$，不采信碳基 Medek 孔径） | 核验扩展核的材料与孔宽适用性，**禁止错用碳核或氧化物核运行 `DFT`** |
 | **微介孔复合碳材料（`Type I + IV`，$\text{N}_2$ / $\text{Ar}$）** | 多点 `BET`（Rouquerol 低压校准）+ `Single-Point`（非 H3/H4 无限拖尾时） | `t-Plot`（`5: STSA`；若线性窗 $<4$ 点则改用 DFT $\le 2\text{ nm}$ 分段孔容） | `DFT`（$\text{N}_2$ 首选 `modelQ004, geometry=3`；$\text{Ar}$ 见 `DFT-001` 双核权衡）+ `BJH`（介孔段）+ `HK`（微孔段，通常关 Cheng-Yang） | `DA` / `DR`（低压微孔段补充验证） | 以 `DFT` 作为贯通微-介孔全尺度的核心基准，清晰区分微孔与介孔分段贡献 |
 | **微介孔复合非碳材料（`Type I + IV`，$\text{N}_2$ / $\text{Ar}$）** | 多点 `BET`（Rouquerol 校准）+ `Single-Point` | `t-Plot`（`3: Harkins-Jura`，线性窗 $<4$ 点时标注受限） | `HK / SF`（`< 2 nm` 微孔段）+ `BJH`（`2 ~ 50 nm` 介孔段）；$\text{N}_2$ 氧化物可加 `DFT (model004, geometry=1)` | `DA` / `DR`（微孔体积补充评估） | 明确分孔段组合表征边界（HK 管微孔、BJH 管介孔），禁止用单一宏观模型外推全孔段 |
-| **$\text{CO}_2$ ($273.15\text{ K}$) 非极性碳超微孔体系（$p/p^\circ \le 0.03$）** | —（**强制拦截 `BET` 与单点总孔容**） | —（**强制拦截 `t-Plot` 与独立 `Langmuir`**） | `DFT`（锁定唯一专用核 **`model202, geometry=0`**，有效孔宽 $3.67\sim 13.98\text{ \AA}$）+ 可选 `HK`（`geometry=0, Adsorbent=2`） | `DR` / `DA`（区间 $10^{-4} \sim 0.03$，碳基建议显式用 $\beta = 0.35$） | 常压仅探索 $< 1.0 \sim 1.4\text{ nm}$ 超微孔；`BJH` 因 `APF = 0`（`60032`）硬性拦截；极性材料（分子筛/MOF/氧化物）禁止使用 $\text{CO}_2$ 算孔径 |
+| **$\text{CO}_2$ ($273.15\text{ K}$) 非极性碳超微孔体系（$p/p^\circ \le 0.03$）** | —（**强制拦截 `BET` 与单点总孔容**） | —（**强制拦截 `t-Plot` 与独立 `Langmuir`**） | `DFT`（内置 `model202, geometry=0`，扩展核按材料与压力范围核验）+ 可选 `HK`（`geometry=0, Adsorbent=2`） | `DR` / `DA`（区间 $10^{-4} \sim 0.03$，碳基建议显式用 $\beta = 0.35$） | 常压仅探索 $< 1.0 \sim 1.4\text{ nm}$ 超微孔；`BJH` 因 `APF = 0`（`60032`）硬性拦截；极性材料（分子筛/MOF/氧化物）禁止使用 $\text{CO}_2$ 算孔径 |
 | **$\text{Kr}$ ($77.35\text{ K}$) 极低比表面积体系（总面积 $< 0.5\sim 1.0\text{ m}^2$）** | **仅启用多点 `BET`**（声明 $\sigma_m = 0.202$ 或内核默认 $0.210\text{ nm}^2$ 及过冷态 $p^\circ$） | —（**强制拦截 `t-Plot` / `Langmuir`**） | —（**强制拦截 `BJH` [`60032`]、`HK` [内核假常数] 与 `DFT` [无 Kr 核]**） | —（**强制拦截 `DR` / `DA` [`60046`]**） | 氪气吸附专司极低表面积测定，严禁调用任何微介孔孔径分布模块 |
 
 ### `MOD-002` 信息缺失下的三阶递进决策原则
@@ -268,7 +268,7 @@ gas_adsorption_kb/
 ## 7. `[KB-HK]` HK / SF / 球形孔微孔模型参数决策规则
 
 ### `HK-001` 气体白名单、孔形枚举（`0..2`）与 5 类吸附剂预设（`0..4`）精确路由
-* **物理适用范围：** 严格限定于 **微孔区（$< 2.0\text{ nm}$，即 $< 20\text{ \AA}$）**；特别承担本地 15 个 DFT 核未覆盖的非碳微孔体系（沸石分子筛、磷酸铝分子筛、微孔 MOF、微孔氧化物）的主力孔径分布计算，以及微孔碳的传统半经验对比。
+* **物理适用范围：** 严格限定于 **微孔区（$< 2.0\text{ nm}$，即 $< 20\text{ \AA}$）**；可用于无适配 DFT 核的非碳微孔体系及微孔碳的半经验对比，需核对吸附剂预设与孔形。
 * **探针气体硬门禁（规避内核占位假常数）：** 内置计算引擎 `Adsorptive_table` **仅对 `N2`、`Ar`、`CO2` 预置了真实物理势能参数**；`Kr`、`O2`、`CH4` 被填入了未标定占位常数 `(2, 1, 1e-24)`，**AI 绝对禁止在 `Kr / O2 / CH4` 数据上调用 HK 模块**！
 * **孔道几何枚举 `poreGeometry`（`0..2`）选型：**
   * `0: Slit`（原始 Horvath-Kawazoe 狭缝孔）：活性炭、多孔碳、炭分子筛、层柱黏土等片层微孔体系；
@@ -290,27 +290,27 @@ gas_adsorption_kb/
 
 ---
 
-## 8. `[KB-DFT]` NLDFT / QSDFT 选核逻辑、强制 `geometry` 绑定与本地 15 核唯一白名单
+## 8. `[KB-DFT]` NLDFT / QSDFT 选核逻辑、`geometry` 绑定与本机核目录
 
 ### `DFT-001` 五维硬约束选核、`geometry` 强绑定红线与反卷积调参规则
-1. **气体与温度（绝对硬约束）：** 必须与实验探针气体及浴温 100% 匹配（本地白名单仅覆盖 `N2 @ 77K`、`Ar @ 87K`、`CO2 @ 273K`；`Ar @ 77K` 严禁套用 `87K` 核，`Kr / O2 / H2 / CH4` 不运行 DFT）。
-2. **材料表面化学（绝对硬约束）：** 本地 15 个实体 `.mod` 核中，**仅 `model004` 为氧化物核（`N2 @ 77K` 圆柱孔）**，其余 14 个全部为碳材料核。沸石分子筛、磷酸铝、MOF 或 `Ar @ 87K` 测试的氧化物等未覆盖体系，**严禁错调碳核充当 DFT**，直接路由至 `HK/SF + BJH + DR/DA`。
+1. **气体与温度（绝对硬约束）：** 按 `list_models` 核对实体核的气体和温度，区分氮气和氩气各自的 77 K、87 K 模型。扩展核可能包含 77 K 的 O₂、H₂，须核实测试条件和压力覆盖。
+2. **材料表面化学（绝对硬约束）：** `DFT-002` 仅列内置核。扩展核按 `inspect_model` 核对材料和孔形，如 N₂ 硅材料 `modelQ008`、Ar 氧化物 `model106/108`、Ar 分子筛 `model105/109/110/113/114`、MOF1 `model107`。材料、离子型或孔形不匹配时不能用其他核替代。
 3. **理论代际优先级（碳材料）：** 无定形多孔碳/活性炭优先选 **`QSDFT`** 或 **`HS-2D-NLDFT`（`model003`）**，消除传统平滑石墨表面 `NLDFT` 在 $\sim 1.0\text{ nm}$（$10\text{ \AA}$）和 $\sim 2.0\text{ nm}$ 处的固液层化虚假断层峰；传统 `DFT`（`model002` / `model102`）仅作宽孔段对照备选。
 4. **支线与滞后环匹配（适配内核固定抽取吸附支 `m_PointType = 0` 机制）：**
    * **`N2 (77 K)` 含滞后环碳材料（Type IV / I+IV）：** 优先选用 **`ADS` 吸附支核**（`modelQ004`、`modelQ007`、`modelQ005`、`modelQ006`），避免将实测延迟凝聚吸附支喂入 `Equilibrium` / `DES` 核（如 `modelQ003`）导致介孔孔径系统偏大。无介孔滞后环的纯微孔碳（Type I）可将 `modelQ002`、`modelQ004` 与 `model003` 并列试算择优。
-   * **`Ar (87 K)` 含狭缝滞后环碳材料的双核权衡：** 本地 `Ar 87K` 碳 QSDFT 仅含狭缝脱附支核 `modelQ101`（`DES`）与圆柱吸附支核 `modelQ102`（`ADS`），缺少狭缝 `ADS` 核。对纯微孔碳（无滞后环）首选 `modelQ101 (geometry=0)`；对含 H3/H4 狭缝滞后环的微介孔复合碳，应将 `modelQ101 (geometry=0)`、`modelQ102 (geometry=1)` 与 `model102 (geometry=0)` 并行试算——`< 2 nm` 微孔段采信狭缝核 `modelQ101`，`> 2 nm` 介孔段结合吸附支核 `modelQ102` 与 `BJH 吸附支 (APF = 10.44 Å)` 交叉定界以消除延迟凝聚高估。
+   * **`Ar (87 K)` 碳材料：** `modelQ101` 用狭缝脱附支，`modelQ102` 用圆柱吸附支，`modelQ103` 用圆柱/球形混合吸附支。狭缝体系可对照 `model101/102/104`，按孔形表征、实测支线及滞后环机理判断；不同支线的残差不可直接排名。
 5. **【源码级红线】`ModelName` 与 `geometry`（`0 / 1 / 3`）强制一一绑定规则：**
    调用 `ReCalcNldft` 时必须同时显式传入 `ModelName` 与表 `DFT-002` 锁定的 `geometry` 枚举，**绝不可依赖旧版前端 XML 分组或回退默认 `model001`**：
-   * **`geometry = 3` (`Complex`)：** 内核会裁除 `.mod` 矩阵最末一行并解析 `20000`（狭缝 $2/w$）、`40000`（圆柱 $4/w$）、`60000`（球形 $6/w$）几何分段哨兵——**全库仅 `modelQ003`、`modelQ004`、`modelQ005`、`modelQ006` 四个混合孔核含末行哨兵，必须传 `3`**；
+   * **`geometry = 3` (`Complex`)：** `.mod` 矩阵最末一行含 `20000`（狭缝 $2/w$）、`40000`（圆柱 $4/w$）、`60000`（球形 $6/w$）几何分段标记。内置 `modelQ003–Q006` 和扩展 `modelQ008/Q103/Q104` 均为混合孔核；
    * **`geometry = 1` (`Cylinder`)：** 纯圆柱孔面积换算系数 $4/w$——**`model004`、`modelQ007`、`modelQ102` 必须传 `1`**（**重大避坑**：旧版 `RepCalcModel.xml` 误将无哨兵行的 `modelQ102` 挂在 `Complex` 下，若误传 `geometry = 3` 会误删末行压力数据并退化为狭缝因子 $2/w$，导致 **DFT 累积孔表面积被腰斩算小 50%**！）；
-   * **`geometry = 0` (`Slit`)：** 纯狭缝孔面积换算系数 $2/w$——其余 8 个纯狭缝核 **`model001`、`model002`、`model003`、`model102`、`model202`、`modelQ001`、`modelQ002`、`modelQ101` 必须传 `0`**（`modelQ101` 同样严禁误传 `3`）；
+   * **`geometry = 0` (`Slit`)：** 狭缝孔面积换算系数 $2/w$；按 `inspect_model` 核验实际编号（`modelQ101` 同样严禁误传 `3`）；
    * **`geometry = 2` (`Sphere`) 严禁传入：** 底层 `NLDFT.cpp` 中 `geometry == 2` 为未实现空分支，传入将导致孔表面积不被计算！
 6. **压力区间 `[StartPP0, EndPP0]`、正则化 `Lambda` 与多核试算闭环：**
    * `StartPP0` 设为最低有效正压点；**`EndPP0` 常规锁定 $\le 0.995$**（过滤 $p/p^\circ \ge 1.0$ 过饱和点，防止落入部分 QSDFT 核延伸至 `1.09` 的过饱和网格产生边界大孔伪峰）。
    * 首次计算设 `allLambda = true`，由求解器通过 Tikhonov 非负最小二乘（NNLS/SVD）在 $\log_{10}(\lambda) \in [-3.0, +3.0]$ 自动执行 L-curve 拐点寻优确定 `Optimal_lambda`；若自动解呈现明显高频多峰振荡（欠正则化）或主峰被过度抹平且低压对数拟合偏离（过正则化），可置 `allLambda = false` 在最优 $\lambda$ 附近微调 $0.5 \sim 1.0$ 个数量级。
    * 对 2～3 个合法候选核后台并行试算，按 **① 拟合标准差（RMS Error）与低压对数坐标贴合度最优、② 有效 Gurvich 总孔容自洽且无异常高频锯齿假峰、③ 主峰位于核有效孔宽内部** 锁定最终推荐核。
 
-### `DFT-002` 本地可执行 DFT 核唯一白名单（15 个实体 `.mod` 核精确参数与必传 `geometry` 表）
+### `DFT-002` 内置 15 核基准表（扩展核与几何参数以本机 `list_models`、`inspect_model` 为准）
 
 | 核 ID (`ModelName`) | **必传 `geometry` 枚举** | 气体 (温度) | 材料 | 理论模型 | 真实孔道几何与混合孔分段边界 | 核支线属性 | 有效孔宽范围 ($\text{\AA}$) | 核压力 $p/p^\circ$ 范围 | 适用场景与选核要点 |
 | :--- | :---: | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -324,11 +324,11 @@ gas_adsorption_kb/
 | **`modelQ003`** | **`3` (`Complex`)** | $\text{N}_2$ ($77\text{ K}$) | Carbon | NLDFT | **Slit/Cylindr. 混合**：Slit $4.39\sim 17.80$ + Cyl $18.84\sim 401.76$ | **DES (脱附支)** | $4.39 \sim 401.76$ | $1.00 \times 10^{-9} \sim 0.9891$ | 微介孔碳 NLDFT 对照核；属 `DES` 核而内核喂入吸附支，含显著滞后环时慎用 |
 | **`model001`** | **`0` (`Slit`)** | $\text{N}_2$ ($77\text{ K}$) | Carbon | NLDFT | 狭缝孔 (Slit) | 默认/平衡 | $3.38 \sim 999.93$ | $1.00 \times 10^{-9} \sim 0.9990$ | 宽范围规整碳狭缝孔（上限达 $100\text{ nm}$）；无定形碳易现 $1\text{ nm}$ 假断层 |
 | **`model002`** | **`0` (`Slit`)** | $\text{N}_2$ ($77\text{ K}$) | Carbon | 传统 DFT | 狭缝孔 (Slit) | 默认/平衡 | $3.93 \sim 4003.09$ | $7.65 \times 10^{-7} \sim 0.9970$ | 传统碳狭缝孔 DFT（孔宽延至 $400\text{ nm}$，微孔分辨率弱于 QSDFT / 2D-NLDFT） |
-| **`model004`** | **`1` (`Cylinder`)** | $\text{N}_2$ ($77\text{ K}$) | **Oxide** | 传统 DFT | 圆柱孔 (Cylinder) | 默认/平衡 | $3.79 \sim 387.34$ *(注1)* | $1.00 \times 10^{-8} \sim 0.9920$ | **本地唯一氧化物/氧化硅核**，适用于氧化硅/氧化铝微-窄介孔（尤其 Type IV(b)） |
+| **`model004`** | **`1` (`Cylinder`)** | $\text{N}_2$ ($77\text{ K}$) | **Oxide** | 传统 DFT | 圆柱孔 (Cylinder) | 默认/平衡 | $3.79 \sim 387.34$ *(注1)* | $1.00 \times 10^{-8} \sim 0.9920$ | 氧化物圆柱孔核，适用于氧化硅/氧化铝微-窄介孔（尤其 Type IV(b)） |
 | **`modelQ101`** | **`0` (`Slit`)** *(注2)* | $\text{Ar}$ ($87\text{ K}$) | Carbon | **QSDFT** | 狭缝孔 (Slit) | **DES (脱附支)** | $3.25 \sim 360.65$ | $1.00 \times 10^{-9} \sim 1.09$ *(注3)* | $\text{Ar}$ / $87\text{ K}$ 微孔碳狭缝孔首选核；**无末行哨兵，必须传 `geometry = 0`** |
 | **`modelQ102`** | **`1` (`Cylinder`)** *(注2)* | $\text{Ar}$ ($87\text{ K}$) | Carbon | **QSDFT** | 圆柱孔 (Cylinder) | **ADS (吸附支)** | $5.18 \sim 502.32$ | $1.00 \times 10^{-9} \sim 1.09$ *(注3)* | $\text{Ar}$ / $87\text{ K}$ 介孔碳圆柱吸附支首选核；**必须传 `geometry = 1`（传 `3` 面积减半！）** |
 | **`model102`** | **`0` (`Slit`)** | $\text{Ar}$ ($87\text{ K}$) | Carbon | 传统 DFT | 狭缝孔 (Slit) | 默认/平衡 | $4.06 \sim 3999.97$ *(注1)* | $7.65 \times 10^{-7} \sim 0.9970$ | $\text{Ar}$ / $87\text{ K}$ 碳狭缝孔宽范围传统 DFT 参考核 |
-| **`model202`** | **`0` (`Slit`)** | $\text{CO}_2$ ($273\text{ K}$) | Carbon | 传统 DFT | 狭缝孔 (Slit) | 默认/平衡 | $3.67 \sim 13.98$ *(注1)* | $3.83 \times 10^{-6} \sim 0.0393$ | $\text{CO}_2$ / $273\text{ K}$ 非极性碳极窄超微孔（$< 1.4\text{ nm}$）唯一专用核 |
+| **`model202`** | **`0` (`Slit`)** | $\text{CO}_2$ ($273\text{ K}$) | Carbon | 传统 DFT | 狭缝孔 (Slit) | 默认/平衡 | $3.67 \sim 13.98$ *(注1)* | $3.83 \times 10^{-6} \sim 0.0393$ | 非极性碳极窄超微孔（$< 1.4\text{ nm}$）专用核 |
 
 * *注 1：* `model004`、`model102`、`model202` 矩阵最末一列孔宽（$> 33000\text{ \AA}$）为无孔外表面粗糙度补偿哨兵列，实际有效孔宽上限取倒数第二列。
 * *注 2：* 解密 `.mod` 原文件证实 `modelQ101` 与 `modelQ102` 均不含末行 `20000/40000` 混合孔分段哨兵，必须分别传 `geometry = 0`（狭缝）与 `geometry = 1`（圆柱），严禁受 `RepCalcModel.xml` 误导传入 `3`。

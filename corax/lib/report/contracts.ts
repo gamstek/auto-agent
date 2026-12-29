@@ -14,7 +14,7 @@ const point = z.object({
   pressureMmHg: z.number().nonnegative().optional(),
   targetPP0: pressure.optional(),
 });
-export const modelIdSchema = z.enum(modelIds);
+export const modelIdSchema = z.enum(modelIds).describe('仅使用 list_models 已确认安装的模型核。');
 
 export const isothermSchema = z
   .object({

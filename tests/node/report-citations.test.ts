@@ -15,7 +15,7 @@ import {
 } from '../../corax/lib/report/sources/pdf';
 import { fitNldft } from '../../corax/lib/report/solvers/nldft';
 import { readExcelIsotherm } from '../../corax/lib/report/sources/excel';
-import { modelIds, loadModel, modelInfo } from '../../corax/lib/report/sicope/models';
+import { referenceModelIds, loadModel, modelInfo } from '../../corax/lib/report/sicope/models';
 const root = resolve('corax');
 test('confirmed split rebuilds original selections without stale marks', () => {
   const report = parseReportPages([
@@ -145,7 +145,7 @@ test('DFT catalog reflects kernel geometry and excludes the external surface sen
     ),
     'utf8',
   );
-  for (const id of modelIds) {
+  for (const id of referenceModelIds) {
     const info = modelInfo(await loadModel(id, root));
     const row = table.split('\n').find((l) => l.startsWith('| **`' + id + '`** |'))!;
     assert.equal(Number(row.split('|')[2].split('`')[1]), info.geometryCode, id);

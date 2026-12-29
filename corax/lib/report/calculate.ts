@@ -40,7 +40,18 @@ export async function calculateIsotherm(
   const results = [];
   const gas = normalizeGas(suppliedGas);
   signal?.throwIfAborted();
-  const properties = await selectAds(gas, temperature, adsId, projectRoot);
+  // Kernel-only inversion uses the measured STP uptake and does not need an
+  // unrelated ADS profile. All methods consuming ADS constants still require it.
+  let properties: Awaited<ReturnType<typeof selectAds>> | undefined;
+  let adsError: unknown;
+  if (adsId || bet || langmuir || tplot || hk || dr || da || bjh) {
+    try {
+      properties = await selectAds(gas, temperature, adsId, projectRoot);
+    } catch (error) {
+      if (!nldft?.length || adsId) throw error;
+      adsError = error;
+    }
+  }
   const pointsFor = (branch: Branch): Point[] => {
     const points = branches[branch];
     if (!points.length)
@@ -67,6 +78,7 @@ export async function calculateIsotherm(
   }
   if (bet) {
     try {
+      if (!properties) throw adsError;
       const {
         betsi,
         minPP0 = betsi || bet.useReportPoints ? 0 : 0.045,
@@ -117,6 +129,7 @@ export async function calculateIsotherm(
   }
   if (langmuir) {
     try {
+      if (!properties) throw adsError;
       results.push({
         model: 'Langmuir' as const,
         branch: 'adsorption',
@@ -137,6 +150,7 @@ export async function calculateIsotherm(
   }
   if (tplot) {
     try {
+      if (!properties) throw adsError;
       const b = results.find(
         (r) => r.model === (tplot.totalArea === 'langmuir' ? 'Langmuir' : 'BET'),
       );
@@ -168,6 +182,7 @@ export async function calculateIsotherm(
     if (!spec) continue;
     signal?.throwIfAborted();
     try {
+      if (!properties) throw adsError;
       const points = pointsFor('adsorption');
       const density = properties.densityConversionFactor;
       if (!(density > 0)) throw new Error('缺少有效的液体体积换算系数。');
@@ -193,6 +208,7 @@ export async function calculateIsotherm(
   for (const spec of bjh ?? []) {
     signal?.throwIfAborted();
     try {
+      if (!properties) throw adsError;
       const points = pointsFor(spec.branch);
       // SiCOPE starts the desorption calculation from the adsorption turning point.
       // Require real desorption measurements first; the shared point is not a substitute.
@@ -260,7 +276,7 @@ export async function calculateIsotherm(
         ),
         branch: selected,
         options: parameters,
-        properties,
+        properties: properties ?? null,
         fitPointCount: fit.fit.length,
         ...fit,
         poreBands:

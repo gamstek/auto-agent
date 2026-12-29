@@ -141,7 +141,9 @@ export async function fitSplineGrid(
   while (last > firstTransition && !(k.transitions[last] >= lo && k.transitions[last] <= hi))
     last--;
   const minWidth =
-    gridStart === 'kernel' ? k.widths[0] : ({ N2: 3, AR: 2.95, CO2: 3.23, H2: 2 }[k.gas] ?? 3);
+    gridStart === 'kernel'
+      ? k.widths[0]
+      : ({ N2: 3, AR: 2.95, CO2: 3.23, H2: 2, O2: 2 }[k.gas] ?? 3);
   const start = Math.log(minWidth),
     end = Math.log(k.widths.at(-1)!),
     h = (end - start) / segments;

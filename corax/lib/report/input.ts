@@ -98,7 +98,12 @@ export const reportInput = z
       limit: z.number().int().min(1).max(100).default(40),
     }),
     z.strictObject({ action: z.literal('inspect_model'), modelId: modelIdSchema }),
-    z.strictObject({ action: z.literal('list_models') }),
+    z.strictObject({
+      action: z.literal('list_models'),
+      gas: z.string().trim().min(1).max(40).optional(),
+      temperatureK: z.number().positive().max(1000).optional(),
+      geometry: z.union([z.literal(0), z.literal(1), z.literal(3)]).optional(),
+    }),
     z.strictObject({ action: z.literal('list_ads') }),
   ])
   .superRefine((req, ctx) => {

@@ -11,9 +11,9 @@ import { compareTrials, loadTrial } from './trials';
 import { isothermFeatures } from './isotherm-features';
 import { stpVolumePerMmol } from './isotherm';
 import { plotIsotherm } from './export/isotherm-plot';
-import { loadModel, modelIds, modelInfo } from './sicope/models';
+import { loadModel, modelDirectory, modelInfo } from './sicope/models';
 import { confirmBranchSplit, readReport } from './sources/pdf';
-import { loadAdsCatalog } from './sicope/resources';
+import { loadAdsCatalog, normalizeGas } from './sicope/resources';
 import { getRuntimeConfig } from '../config';
 import { planSupplement } from './supplement';
 import { exportSupplementPdf, tryPdfExport } from './export/pdf';
@@ -91,12 +91,36 @@ export async function runReport(request: ReportRequest, abortSignal?: AbortSigna
     case 'inspect_model':
       return JSON.stringify(modelInfo(await loadModel(request.modelId)));
     case 'list_models': {
-      const entries = [];
-      for (const id of modelIds) {
-        abortSignal?.throwIfAborted();
-        entries.push(modelInfo(await loadModel(id)));
-      }
-      return JSON.stringify(entries);
+      const { entries, unavailable } = await modelDirectory(undefined, abortSignal, {
+        ...request,
+        gas: request.gas && normalizeGas(request.gas),
+      });
+      return JSON.stringify([
+        ...entries.map(
+          ({
+            modelId,
+            label,
+            gas,
+            temperatureK,
+            branch,
+            geometryCode,
+            poreWidthRangeAngstrom,
+            pressureRange,
+            areaConvention,
+          }) => ({
+            modelId,
+            label,
+            gas,
+            temperatureK,
+            branch,
+            geometryCode,
+            poreWidthRangeAngstrom,
+            pressureRange,
+            ...(areaConvention !== 'kernel' && { areaConvention }),
+          }),
+        ),
+        ...unavailable.map((item) => ({ ...item, available: false })),
+      ]);
     }
     case 'get_points': {
       const {

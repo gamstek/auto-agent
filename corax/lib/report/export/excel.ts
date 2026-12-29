@@ -155,6 +155,28 @@ export async function exportExcel(
           if (r.model === 'NLDFT' && r.diagnostics) {
             const d = r.diagnostics;
             summary.addRows([
+              ['模型名称', r.kernel.label, null, label],
+              [
+                '数值对照范围',
+                r.pointSelection === 'opt'
+                  ? 'SiCOPE 单线 OPT 合成数据对照通过'
+                  : '实测点模式未做厂家对照',
+                null,
+                label,
+              ],
+              ...(r.pointSelection === 'opt' && r.kernel.areaConvention === 'G12-transition-only'
+                ? [
+                    [
+                      '面积换算',
+                      '沿用 SiCOPE 切换规则，部分孔段系数与核文件标注不同。',
+                      null,
+                      label,
+                    ],
+                  ]
+                : []),
+              ...(r.kernel.repeatedWidthAngstrom
+                ? [['保留重复孔宽', r.kernel.repeatedWidthAngstrom, 'Å', label]]
+                : []),
               ['核孔宽范围', r.kernel.poreWidthRangeAngstrom.join(' – '), 'Å', label],
               ['输出网格范围', d.distributionRangeNm.join(' – '), 'nm', label],
               ['压力支持范围', d.coverage?.join(' – ') ?? '未覆盖', 'nm', label],

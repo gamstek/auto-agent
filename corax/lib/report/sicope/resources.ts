@@ -49,11 +49,13 @@ export function parseAds(id: string, bytes: Buffer) {
 export const normalizeGas = (gas: string) => gas.normalize('NFKC').trim().toUpperCase();
 
 type ModelEntry = { id: string; gas: string; family: string; geometry: string; label: string };
+let parsedCatalog: { entries: ReadonlyMap<string, ModelEntry>; sha256: string } | undefined;
 export async function loadModelCatalog(root = analysisProjectRoot()) {
   const bytes = await readFile(join(root, 'assets/g12/RepCalcModel.xml'));
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   if (sha256 !== '091e77130d5d877bda3320f00e706c0a8e9ffe26b17a4d954591c733de18ac19')
     throw new Error('G12 模型配置 RepCalcModel.xml 校验失败。');
+  if (parsedCatalog?.sha256 === sha256) return parsedCatalog;
   const entries = new Map<string, ModelEntry>();
   const parser = new SaxesParser();
   let gas = '',
@@ -84,7 +86,8 @@ export async function loadModelCatalog(root = analysisProjectRoot()) {
     }
   });
   parser.write(bytes.toString('utf8')).close();
-  return { entries, sha256 };
+  parsedCatalog = { entries, sha256 };
+  return parsedCatalog;
 }
 
 export async function loadAdsCatalog(root = analysisProjectRoot()) {

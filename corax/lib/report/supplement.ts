@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { CalculationOptions } from './contracts';
-import { modelIds, loadModel, modelInfo } from './sicope/models';
+import { modelDirectory, modelInfo } from './sicope/models';
 import { normalizeGas } from './sicope/resources';
 import type { readReport } from './sources/pdf';
 
@@ -12,6 +12,7 @@ export type SupplementEntry = {
   status: 'reported' | 'calculate' | 'blocked' | 'needs_model';
   reason?: string;
   candidates?: ReturnType<typeof modelInfo>[];
+  unavailable?: { modelId: string; error: string }[];
 };
 
 export async function planSupplement(
@@ -65,14 +66,11 @@ export async function planSupplement(
     if (target === 'nldft') {
       if (!requested.nldft?.length) {
         const candidates: ReturnType<typeof modelInfo>[] = [];
-        for (const id of modelIds) {
-          signal?.throwIfAborted();
-          const kernel = await loadModel(id, projectRoot);
-          if (
-            kernel.gas !== normalizeGas(report.sample.gas!) ||
-            Math.abs(kernel.temperatureK - report.sample.temperatureK!) > 1
-          )
-            continue;
+        const { entries, unavailable } = await modelDirectory(projectRoot, signal, {
+          gas: normalizeGas(report.sample.gas!),
+          temperatureK: report.sample.temperatureK,
+        });
+        for (const kernel of entries) {
           const branches = kernel.branch
             ? [kernel.branch]
             : (['adsorption', 'desorption'] as const);
@@ -80,11 +78,11 @@ export async function planSupplement(
             branches.some(
               (branch) =>
                 report.branches[branch].filter(
-                  (p) => p.pp0 >= kernel.pressures[0] && p.pp0 <= kernel.pressures.at(-1)!,
+                  (p) => p.pp0 >= kernel.pressureRange[0] && p.pp0 <= kernel.pressureRange[1],
                 ).length >= 3,
             )
           )
-            candidates.push(modelInfo(kernel));
+            candidates.push(kernel);
         }
         plan.push(
           candidates.length
@@ -93,8 +91,14 @@ export async function planSupplement(
                 status: 'needs_model',
                 reason: '请按已确认的材料、孔形及分支选择模型核。',
                 candidates,
+                ...(unavailable.length && { unavailable }),
               }
-            : { target, status: 'blocked', reason: '没有匹配气体、温度和可用压力范围的内置核。' },
+            : {
+                target,
+                status: 'blocked',
+                reason: '没有匹配气体、温度和可用压力范围的内置核。',
+                ...(unavailable.length && { unavailable }),
+              },
         );
         continue;
       }

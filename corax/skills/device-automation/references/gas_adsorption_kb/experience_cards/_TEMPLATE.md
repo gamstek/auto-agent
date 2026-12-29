@@ -67,7 +67,7 @@ recommended_analysis:
   # --- 第三层：高权重主力孔径分布模型 ---
   DFT:
     enabled: true
-    selected_kernel: "modelQ004"     # 严格限定 MASTER_KB.md 15 个实体 .mod 核白名单
+    selected_kernel: "modelQ004"     # 核对本机 list_models 中的实体核和孔形
     geometry_enum: 3                 # 【必传强绑定枚举】0: Slit / 1: Cylinder / 3: Complex（严禁传 2；modelQ102 必须传 1）
     pp0_range: [0.0001, 0.995]       # [StartPP0, EndPP0]，EndPP0 <= 0.995 过滤过饱和点
     all_lambda: true                 # true: L-curve 自动寻优正则化参数；false: 使用下方固定 lambda
