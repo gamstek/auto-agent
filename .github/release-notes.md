@@ -1,4 +1,4 @@
-## Auto-Agent 2.0 Beta 16
+## Auto-Agent 2.0 Beta 17
 
 - 新增 43 个孔径分析模型核，内置共 58 个，覆盖 N₂、Ar、CO₂、O₂、H₂。可按气体、温度和孔形筛选，单个核异常时仍可查询其余模型。
 - 独立 DFT 可直接使用实测等温线和匹配的模型核。组合分析中，默认物性缺失时仍可返回 DFT 结果。
@@ -9,6 +9,6 @@
 
 ### 安装与升级
 
-Windows x64 下载 `Auto-Agent_2.0.0-beta.16_x64-setup.exe`，或在“关于与诊断”检查 Beta 更新。安装包内置 Node.js；缺少 WebView2 时，安装器会下载其运行时。
+Windows x64 下载 `Auto-Agent_2.0.0-beta.17_x64-setup.exe`，或在“关于与诊断”检查 Beta 更新。安装包内置 Node.js；缺少 WebView2 时，安装器会下载其运行时。
 
 同布局升级保留已有配置和数据。从早期不兼容布局升级时，Windows 安装器会对默认 `~/.auto-agent` 执行既有的一次性重置，请先备份需要保留的数据。

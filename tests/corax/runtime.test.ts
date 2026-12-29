@@ -523,6 +523,7 @@ for (const mode of [
         'channels',
         'hooks',
         'skills',
+        'assets/nldft/extensions.json',
         'package.json',
       ])
         await cp(join(root, 'corax', name), join(project, name), { recursive: true });
